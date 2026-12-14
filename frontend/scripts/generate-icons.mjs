@@ -1,12 +1,12 @@
 // Genera las variantes web del logo oficial y los íconos de la PWA a partir de
-// frontend/branding/logo-cona.png (logo oficial con fondo blanco; no se publica: pesa ~0,5 MB).
+// frontend/branding/logo-cona.png (logo oficial con fondo blanco; no se publica).
 //
 //   npm --prefix frontend run icons
 //
 // Salidas:
-//   public/brand/logo-completo.png     logo con nombre y lema (login)
-//   public/brand/logo-marca.png        "cona" + diente (barra lateral)
-//   public/brand/isotipo.png               solo el diente (encabezado compacto)
+//   public/brand/logo-completo.png     logo con "IPS cona", línea y lema (login)
+//   public/brand/logo-marca.png        "IPS cona" + diente, sin lema (barra lateral)
+//   public/brand/isotipo.png           solo el diente (encabezado compacto)
 //   public/favicon.png, public/icons/*     favicon e íconos de instalación
 import sharp from 'sharp';
 import { mkdirSync } from 'node:fs';
@@ -17,39 +17,55 @@ const out = (p) => fileURLToPath(new URL(`../public/${p}`, import.meta.url));
 mkdirSync(out('brand'), { recursive: true });
 mkdirSync(out('icons'), { recursive: true });
 
-// Regiones del original (1500×1500 px, fondo blanco).
-const COMPLETO = { left: 50, top: 460, width: 1370, height: 610 };
-const MARCA = { left: 50, top: 460, width: 1370, height: 435 }; // sin nombre ni lema
-const DIENTE = { left: 920, top: 460, width: 500, height: 420 };
-const LETRA_A_HASTA = 1000; // x donde termina la "a" (se borra lo negro a su izquierda)
+// Regiones del original (1024×768 px, fondo blanco). Composición del logo:
+//   "IPS" rojo y "cona" negro a la izquierda, línea roja y lema debajo
+//   (x < 600, y ≥ 535) y el diente azul con sombra roja a la derecha.
+const COMPLETO = { left: 40, top: 260, width: 980, height: 350 };
+const DIENTE = { left: 535, top: 265, width: 480, height: 345 };
+const PIE = { x: 600, y: 535 }; // línea roja y lema: a la izquierda de x y bajo y
 
-// El diente toca la letra "a": se retiran los grises/negros de esa zona.
+const saturacion = (r, g, b) => Math.max(r, g, b) - Math.min(r, g, b);
+
+// El diente comparte filas con la "a" de "cona": se conservan solo sus colores
+// (azul y rojo); lo neutro (texto negro, fondo blanco) queda transparente.
 async function isotipo() {
   const { data, info } = await sharp(SRC).extract(DIENTE).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   for (let y = 0; y < info.height; y++) {
     for (let x = 0; x < info.width; x++) {
       const i = (y * info.width + x) * 4;
-      const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
       const gx = DIENTE.left + x;
       const gy = DIENTE.top + y;
-      const sat = Math.max(r, g, b) - Math.min(r, g, b);
-      if (gx < LETRA_A_HASTA && gy > 620 && sat < 45) data[i + 3] = 0; // solo en las filas de la "a"
-      // Tramo horizontal de la línea roja bajo el diente (se conserva la curva
-      // que lo abraza por la derecha).
-      else if (gy > 850 && gx < 1290) data[i + 3] = 0;
-      // Fondo blanco → transparente para componer el ícono sobre cualquier color.
-      else if (sat < 18 && (r + g + b) / 3 > 238) data[i + 3] = 0;
+      if (saturacion(data[i], data[i + 1], data[i + 2]) < 45) data[i + 3] = 0;
+      else if (gx < PIE.x && gy >= PIE.y) data[i + 3] = 0; // extremo de la línea roja
     }
   }
   return sharp(data, { raw: info }).trim().png().toBuffer();
 }
 
-async function variante(region, name, width) {
-  // sharp aplica trim antes que extract en un mismo pipeline: se hace en dos pasos.
-  const recorte = await sharp(SRC).extract(region).png().toBuffer();
-  const base = sharp(recorte).trim().resize({ width, withoutEnlargement: true });
-  await base.clone().png({ compressionLevel: 9, palette: true, quality: 90 }).toFile(out(`brand/${name}.png`));
-  console.log(`brand/${name}.png`);
+// Recorte del logo; sin pie = sin línea ni lema (ilegibles a tamaño de barra lateral).
+async function recorte({ pie }) {
+  const { data, info } = await sharp(SRC).extract(COMPLETO).raw().toBuffer({ resolveWithObject: true });
+  if (!pie) {
+    for (let y = 0; y < info.height; y++) {
+      for (let x = 0; x < info.width; x++) {
+        if (COMPLETO.left + x < PIE.x && COMPLETO.top + y >= PIE.y) {
+          const i = (y * info.width + x) * info.channels;
+          data[i] = data[i + 1] = data[i + 2] = 255;
+        }
+      }
+    }
+  }
+  return sharp(data, { raw: info }).png().toBuffer();
+}
+
+async function variante(buffer, name, width) {
+  // sharp aplica trim antes que extract en un mismo pipeline: el recorte llega ya hecho.
+  const info = await sharp(buffer)
+    .trim({ threshold: 20 })
+    .resize({ width, withoutEnlargement: true })
+    .png({ compressionLevel: 9, palette: true, quality: 90 })
+    .toFile(out(`brand/${name}.png`));
+  console.log(`brand/${name}.png ${info.width}×${info.height}`);
 }
 
 // Ícono cuadrado: isotipo centrado sobre blanco con margen (padding = fracción del lado).
@@ -63,8 +79,8 @@ async function icono(diente, size, padding, file, background = '#ffffff') {
   console.log(file);
 }
 
-await variante(COMPLETO, 'logo-completo', 960);
-await variante(MARCA, 'logo-marca', 640);
+await variante(await recorte({ pie: true }), 'logo-completo', 960);
+await variante(await recorte({ pie: false }), 'logo-marca', 640);
 const diente = await isotipo();
 await sharp(diente).resize({ width: 256 }).png({ compressionLevel: 9, palette: true, quality: 90 }).toFile(out('brand/isotipo.png'));
 console.log('brand/isotipo.png');
