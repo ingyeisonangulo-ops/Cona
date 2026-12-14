@@ -113,12 +113,12 @@ export default function CumpleanerosPage() {
         </Card>
       ) : (
         <Card flush>
-          <TableWrap fixed minWidth="min-w-[620px]">
+          <TableWrap fixed minWidth="min-w-[680px]">
             <thead>
               <tr>
-                <th className={`${th} w-[38%]`}>Paciente</th>
-                <th className={`${th} text-center`}>Día</th>
-                <th className={`${th} text-center`}>Años</th>
+                <th className={`${th} w-[30%]`}>Paciente</th>
+                <th className={`${th} w-[22%] text-center`}>Fecha</th>
+                <th className={`${th} w-[13%] text-center`}>Años</th>
                 <th className={`${th} text-center`}>Felicitación</th>
                 <th className={`${th} text-center`}>Descuento</th>
               </tr>
@@ -131,14 +131,16 @@ export default function CumpleanerosPage() {
                     <td className={`${td} font-semibold`}>{p.nombre}</td>
                     <td className={`${td} text-center`}>
                       <span
-                        className={`tabular inline-grid size-8 place-items-center rounded-full ${esHoy ? 'bg-yellow-300 font-bold text-ink' : ''}`}
+                        className={`inline-block whitespace-nowrap rounded-full px-3 py-1 ${esHoy ? 'bg-yellow-300 font-bold text-ink' : ''}`}
                         title={esHoy ? 'Cumple años hoy' : undefined}
                       >
-                        {p.dia}
+                        {p.dia} de {MESES[mes - 1].toLowerCase()}
                       </span>
                       {esHoy && <span className="sr-only">(cumple años hoy)</span>}
                     </td>
-                    <td className={`${td} tabular text-center`}>{p.anios}</td>
+                    <td className={`${td} whitespace-nowrap text-center`}>
+                      {p.anios} {p.anios === 1 ? 'año' : 'años'}
+                    </td>
                     <td className={`${td} text-center`}>
                       <label className="touch-target inline-grid cursor-pointer place-items-center">
                         <span className="sr-only">Felicitación a {p.nombre}</span>
