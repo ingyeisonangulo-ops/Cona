@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { History, Pencil, Search, UserRound } from 'lucide-react';
+import { History, Pencil, Search, UserRound, Users } from 'lucide-react';
 import { EstadoBadge, GeneroField, MEDIOS_ORIGEN, formatFecha, todayBogota } from '../components/business.jsx';
-import { Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, PageHeader, Select, Spinner, TableWrap, td, th } from '../components/ui.jsx';
+import { Alert, Badge, Button, Card, ConfirmModal, EmptyState, IconButton, Input, Modal, PageHeader, Select, Spinner, TableWrap, td, th } from '../components/ui.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
-import { put } from '../lib/api.js';
-import { formatCOP } from '../lib/format.js';
+import { post, put } from '../lib/api.js';
+import { formatCOP, formatDateTime } from '../lib/format.js';
 import { useResource } from '../lib/useResource.js';
 import { useDebounced } from './catalog/shared.jsx';
 
@@ -126,6 +126,115 @@ function EditModal({ paciente, onClose, onSaved }) {
   );
 }
 
+// Un grupo de posibles duplicados (mismo nombre). Se elige cuál conservar: por
+// defecto el registrado primero. Los demás le pasan sus servicios, citas y
+// felicitaciones y se eliminan.
+const dmy = (ymd) => (ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${ymd.slice(0, 4)}` : 'sin dato');
+
+function GrupoDuplicado({ grupo, onUnificado }) {
+  const [conservar, setConservar] = useState(grupo[0].id);
+  const [confirmar, setConfirmar] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const keep = grupo.find((p) => p.id === conservar);
+  const otros = grupo.filter((p) => p.id !== conservar);
+  const nacimientos = new Set(grupo.map((p) => p.fechaNacimiento).filter(Boolean));
+
+  async function unificar() {
+    setSaving(true);
+    setError('');
+    try {
+      for (const d of otros) await post(`/pacientes/${conservar}/unificar`, { duplicadoId: d.id });
+      setConfirmar(false);
+      onUnificado();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="rounded-xl border border-line">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+        <h3 className="font-bold">
+          {grupo[0].nombre} {grupo[0].apellido}
+        </h3>
+        {nacimientos.size > 1 && <p className="text-xs font-semibold text-warning">Fechas de nacimiento distintas: revise si es la misma persona.</p>}
+      </header>
+      <ul className="divide-y divide-line">
+        {grupo.map((p) => (
+          <li key={p.id}>
+            <label className="flex cursor-pointer items-start gap-3 px-4 py-3 text-sm hover:bg-subtle/60">
+              <input type="radio" name={`conservar-${grupo[0].id}`} className="mt-1 size-4 accent-primary" checked={conservar === p.id} onChange={() => setConservar(p.id)} />
+              <span className="grid flex-1 gap-x-6 gap-y-1 sm:grid-cols-2">
+                <span>
+                  Cédula <span className="font-mono font-semibold">{p.cedula}</span>
+                  {conservar === p.id && (
+                    <Badge tone="success" className="ml-2">
+                      Se conserva
+                    </Badge>
+                  )}
+                </span>
+                <span className="text-muted">Registro: {dmy(p.fechaRegistro)} · creado {formatDateTime(p.creadoEn)}</span>
+                <span className="text-muted">
+                  Nacimiento: {dmy(p.fechaNacimiento)} · Tel. {p.telefono}
+                </span>
+                <span className="text-muted">
+                  {p.servicios} servicio(s) · {p.citas} cita(s){p.ultimoServicio ? ` · último ${dmy(p.ultimoServicio)}` : ''}
+                </span>
+              </span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <footer className="flex justify-end px-4 py-3">
+        <Button onClick={() => setConfirmar(true)}>Unificar en la cédula {keep.cedula}</Button>
+      </footer>
+      <ConfirmModal
+        open={confirmar}
+        title="Unificar pacientes"
+        message={`Se conservará ${keep.nombre} ${keep.apellido} con la cédula ${keep.cedula}. Los servicios, citas y felicitaciones de ${otros.map((o) => `la cédula ${o.cedula}`).join(' y ')} pasarán a este paciente y ese registro se eliminará. Queda en Auditoría, pero no se puede deshacer.`}
+        confirmLabel="Unificar"
+        tone="danger"
+        loading={saving}
+        error={error}
+        onConfirm={unificar}
+        onClose={() => setConfirmar(false)}
+      />
+    </section>
+  );
+}
+
+function DuplicadosModal({ onClose, onChanged }) {
+  const res = useResource('/pacientes/duplicados');
+  const grupos = res.data?.grupos ?? [];
+  return (
+    <Modal open size="lg" onClose={onClose} title="Pacientes duplicados" description="Pacientes con el mismo nombre. Compare cédula y fechas y elija cuál conservar.">
+      {res.loading && !res.data ? (
+        <Spinner />
+      ) : res.error ? (
+        <Alert>{res.error}</Alert>
+      ) : grupos.length === 0 ? (
+        <EmptyState icon={Users} title="No hay pacientes duplicados" />
+      ) : (
+        <div className="flex flex-col gap-4">
+          {grupos.map((g) => (
+            <GrupoDuplicado
+              key={g.map((p) => p.id).join()}
+              grupo={g}
+              onUnificado={() => {
+                res.reload();
+                onChanged();
+              }}
+            />
+          ))}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export default function PacientesPage() {
   const { can } = useAuth();
   const [q, setQ] = useState('');
@@ -136,7 +245,17 @@ export default function PacientesPage() {
 
   return (
     <>
-      <PageHeader title="Pacientes" description="Búsqueda por cédula o nombre (máx. 50 resultados)." />
+      <PageHeader
+        title="Pacientes"
+        description="Búsqueda por cédula o nombre (máx. 50 resultados)."
+        actions={
+          can('MERGE_PATIENTS') && (
+            <Button variant="outline" icon={Users} onClick={() => setModal({ kind: 'dup' })}>
+              Duplicados
+            </Button>
+          )
+        }
+      />
       <label className="relative mb-4 block">
         <span className="sr-only">Buscar paciente</span>
         <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" aria-hidden />
@@ -193,6 +312,7 @@ export default function PacientesPage() {
         </Card>
       )}
       {modal?.kind === 'hist' && <HistorialModal paciente={modal.p} onClose={() => setModal(null)} />}
+      {modal?.kind === 'dup' && <DuplicadosModal onClose={() => setModal(null)} onChanged={res.reload} />}
       {modal?.kind === 'edit' && (
         <EditModal
           paciente={modal.p}

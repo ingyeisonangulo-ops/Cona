@@ -57,7 +57,7 @@ Se despliega como **un solo servicio** (Express sirve la API y el frontend compi
 
 ## 2. Migraciones
 
-- SQL versionado en `backend/migrations/NNN_nombre.sql` (001…012), aplicado por `backend/scripts/migrate.js` en orden, cada archivo en su transacción, con `pg_advisory_lock` y checksum SHA-256 (un archivo ya aplicado no puede modificarse: cree una migración nueva).
+- SQL versionado en `backend/migrations/NNN_nombre.sql` (001…013), aplicado por `backend/scripts/migrate.js` en orden, cada archivo en su transacción, con `pg_advisory_lock` y checksum SHA-256 (un archivo ya aplicado no puede modificarse: cree una migración nueva).
 - El mismo script **crea o ajusta el rol `crm_app`** (`LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`) con la contraseña `APP_DB_PASSWORD`.
 - Se ejecuta automáticamente en cada `npm start`. Manualmente:
 
@@ -171,6 +171,7 @@ frontend/
 | POST/PUT/PATCH | catálogo | MANAGE_SERVICES |
 | GET | `/api/pacientes`, `/:id` · `/:id/historial` | SEARCH_PATIENTS · VIEW_PATIENT_HISTORY |
 | GET | `/api/pacientes/cedula/:cedula` (RF-08) | SEARCH_PATIENTS / REGISTER_SERVICES / MANAGE_APPOINTMENTS |
+| GET · POST | `/api/pacientes/duplicados` · `/:id/unificar` | MERGE_PATIENTS |
 | POST | `/api/atenciones` · `/api/servicios-realizados` (GET, PUT, historial) | REGISTER_SERVICES |
 | PATCH | `/api/servicios-realizados/:id/anular` | MANAGE_SERVICES |
 | * | `/api/citas` (alertas, disponibilidad, estado, aplazar) | MANAGE_APPOINTMENTS |

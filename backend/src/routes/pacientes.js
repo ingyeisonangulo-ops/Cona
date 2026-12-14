@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { badRequest, requireFound } from '../lib/errors.js';
+import { HttpError, badRequest, requireFound } from '../lib/errors.js';
 import { parse, txRoute } from '../lib/txRoute.js';
 import { requirePermission } from '../middleware/authorize.js';
 import { monthBounds, todayParts } from '../services/metrics.js';
@@ -79,7 +79,32 @@ export async function findPacienteByCedula(cedula) {
   return (await db.query('SELECT * FROM pacientes WHERE cedula = $1', [cedula])).rows[0];
 }
 
+// Un paciente ya registrado no se crea de nuevo con otra cédula: mismo nombre
+// completo (sin tildes ni mayúsculas) y misma fecha de nacimiento, o uno antiguo
+// con ese nombre y sin fecha de nacimiento.
+export async function findPacienteMismaPersona(datos) {
+  const { rows } = await db.query(
+    `SELECT * FROM pacientes
+     WHERE app_nombre_normalizado(nombre || ' ' || apellido) = app_nombre_normalizado($1::text || ' ' || $2::text)
+       AND (fecha_nacimiento IS NULL OR fecha_nacimiento = $3::date)
+     ORDER BY fecha_registro, created_at
+     LIMIT 1`,
+    [datos.nombre, datos.apellido, datos.fechaNacimiento],
+  );
+  return rows[0];
+}
+
+const fechaDMY = (ymd) => (ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${ymd.slice(0, 4)}` : '');
+
 export async function insertPaciente(organizationId, cedula, datos) {
+  const existente = await findPacienteMismaPersona(datos);
+  if (existente) {
+    throw new HttpError(
+      409,
+      `${existente.nombre} ${existente.apellido} ya está registrado con la cédula ${existente.cedula} (desde el ${fechaDMY(existente.fecha_registro)}). Use esa cédula para agregarle servicios.`,
+      'PATIENT_EXISTS',
+    );
+  }
   const { rows } = await db.query(
     `INSERT INTO pacientes (organization_id, cedula, nombre, apellido, telefono, medio_origen, fecha_nacimiento, genero, barrio)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
@@ -183,6 +208,63 @@ pacientesRouter.get(
     );
     return { anio, meses: rows };
   }),
+);
+
+// Posibles duplicados: pacientes con el mismo nombre completo (sin tildes ni
+// mayúsculas), con cédula, fechas y cuántos servicios y citas tiene cada uno,
+// para decidir cuál se conserva. Va antes de '/:id'.
+pacientesRouter.get(
+  '/duplicados',
+  requirePermission('MERGE_PATIENTS'),
+  txRoute(async () => {
+    const { rows } = await db.query(
+      `WITH p AS (
+         SELECT p.*, app_nombre_normalizado(p.nombre || ' ' || p.apellido) AS clave
+         FROM pacientes p
+       ), dup AS (
+         SELECT clave FROM p GROUP BY clave HAVING count(*) > 1
+       )
+       SELECT p.*,
+              (SELECT count(*)::int FROM servicios_realizados sr WHERE sr.paciente_id = p.id AND sr.estado = 'registrado') AS servicios,
+              (SELECT count(*)::int FROM citas c WHERE c.paciente_id = p.id) AS citas,
+              (SELECT max(sr.fecha)::text FROM servicios_realizados sr WHERE sr.paciente_id = p.id AND sr.estado = 'registrado') AS ultimo_servicio
+       FROM p JOIN dup USING (clave)
+       ORDER BY p.clave, p.fecha_registro, p.created_at`,
+    );
+    const grupos = new Map();
+    for (const r of rows) {
+      if (!grupos.has(r.clave)) grupos.set(r.clave, []);
+      grupos.get(r.clave).push({
+        ...mapPaciente(r),
+        creadoEn: r.created_at,
+        servicios: r.servicios,
+        citas: r.citas,
+        ultimoServicio: r.ultimo_servicio,
+      });
+    }
+    return { grupos: [...grupos.values()] };
+  }),
+);
+
+// Unifica: el paciente :id se conserva y absorbe al duplicado, que se elimina.
+pacientesRouter.post(
+  '/:id/unificar',
+  requirePermission('MERGE_PATIENTS'),
+  txRoute(
+    async (req, res) => {
+      const { id } = parse(idParam, req.params);
+      const { duplicadoId } = parse(z.object({ duplicadoId: z.uuid('Identificador inválido') }), req.body ?? {});
+      const { rows } = await db.query('SELECT app_unificar_pacientes($1, $2) AS r', [id, duplicadoId]);
+      const r = rows[0].r;
+      res.locals.audit = { entityId: id, metadata: r };
+      return {
+        paciente: mapPaciente(requireFound((await db.query('SELECT * FROM pacientes WHERE id = $1', [id])).rows[0])),
+        movidos: { citas: r.citas, servicios: r.servicios, felicitaciones: r.felicitaciones },
+        cedulaEliminada: r.eliminado.cedula,
+      };
+    },
+    { audit: 'PACIENTES_UNIFICADOS', entityType: 'paciente' },
+  ),
 );
 
 // Si el paciente ya usó el convenio Cumpleaños en el mes de la fecha indicada.

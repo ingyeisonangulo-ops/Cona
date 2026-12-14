@@ -21,6 +21,7 @@ export const PERMISSION_LABELS = {
   VIEW_MONTHLY_APPOINTMENTS_COUNT: 'Ver citas del mes',
   VIEW_AUDIT_LOGS: 'Ver bitácora de auditoría',
   MANAGE_USERS: 'Gestionar usuarios',
+  MERGE_PATIENTS: 'Unificar pacientes duplicados',
 };
 
 export const ACTION_LABELS = {
@@ -45,6 +46,7 @@ export const ACTION_LABELS = {
   SEED_USER_CREATED: 'Usuario inicial (seed)',
   CATALOGO_IMPORTADO: 'Catálogo importado',
   PACIENTE_FELICITADO: 'Felicitación de cumpleaños',
+  PACIENTES_UNIFICADOS: 'Pacientes unificados',
   CATEGORIA_CREATED: 'Categoría creada',
   CATEGORIA_UPDATED: 'Categoría editada',
   CATEGORIA_STATUS_CHANGED: 'Estado de categoría',

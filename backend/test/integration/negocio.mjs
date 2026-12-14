@@ -456,6 +456,65 @@ try {
   ok(met.barrios.every((b, i, l) => i === 0 || b.grupo === 'Sin dato' || l[i - 1].pacientes >= b.pacientes), 'barrios ordenados por pacientes');
   ok(Math.round(totalDe(met.meses, 'ingreso')) === Math.round(totalDe(met.generos, 'ingreso')), 'el ingreso cuadra por mes y por género');
   ok(met.generos.find((g) => g.grupo === 'F').pacientes > 0 && met.edades.find((g) => g.grupo === '18 a 29').pacientes > 0, 'agrupa por género y rango de edad');
+
+  // ------------------------------------------------- Pacientes duplicados
+  const nani = { nombre: 'Nani Lizet', apellido: 'Orobio Valencia', telefono: '3000000099', medioOrigen: 'Referido', fechaNacimiento: '1984-12-09', genero: 'F', barrio: 'Centro' };
+  r = await asi.req('POST', '/atenciones', { cedula: '8800101', paciente: nani, items: [item] });
+  ok(r.status === 201 && r.data.pacienteNuevo, 'paciente original registrado');
+  const naniId = r.data.paciente.id;
+  r = await asi.req('POST', '/pacientes', { ...nani, nombre: 'NANI  LIZÉT', apellido: 'orobio valencia ', cedula: '8800102' });
+  ok(r.status === 409 && r.data.error.code === 'PATIENT_EXISTS' && /8800101/.test(r.data.error.message), 'no crea de nuevo un paciente con mismo nombre y nacimiento (otra cédula)', JSON.stringify(r.data));
+  r = await asi.req('POST', '/atenciones', { cedula: '8800102', paciente: nani, items: [item] });
+  ok(r.status === 409 && r.data.error.code === 'PATIENT_EXISTS', 'tampoco desde Registrar servicios');
+  r = await asi.req('POST', '/pacientes', { ...nani, fechaNacimiento: '1990-01-01', cedula: '8800103' });
+  ok(r.status === 201, 'homónimo con otra fecha de nacimiento sí se crea');
+
+  // Duplicado antiguo (de antes de la regla): otra cédula, registrado antes, sin género ni barrio.
+  const dupId = await asOwner(async (pg) => {
+    const { rows } = await pg.query(
+      `INSERT INTO pacientes (organization_id, cedula, nombre, apellido, telefono, medio_origen, fecha_registro, fecha_nacimiento)
+       SELECT organization_id, '8800199', 'NANI LIZET', 'OROBIO VALENCIA', '3000000098', 'Otro', app_today() - 30, '1984-12-09' FROM pacientes WHERE id = $1
+       RETURNING id`,
+      [naniId],
+    );
+    return rows[0].id;
+  });
+  r = await asi.req('POST', '/atenciones', { cedula: '8800199', items: [item, item] });
+  ok(r.status === 201 && !r.data.pacienteNuevo, 'el duplicado antiguo recibe servicios por su cédula');
+  await ger.req('PATCH', `/servicios-realizados/${r.data.servicios[0].id}/anular`, { motivo: 'Registro duplicado' });
+  r = await ger.req('PATCH', `/pacientes/${dupId}/felicitacion`, { felicitado: true });
+  ok(r.status === 200, 'felicitación en el duplicado', JSON.stringify(r.data));
+
+  r = await asi.req('GET', '/pacientes/duplicados');
+  ok(r.status === 403, 'la Asistente no ve duplicados → 403');
+  r = await ger.req('GET', '/pacientes/duplicados');
+  const grupoNani = r.data.grupos?.find((g) => g.some((p) => p.id === naniId));
+  ok(r.status === 200 && grupoNani?.length === 3 && grupoNani[0].id === dupId, 'duplicados agrupados por nombre, el más antiguo primero', JSON.stringify(r.data));
+  ok(grupoNani.find((p) => p.id === dupId).servicios === 1 && grupoNani.every((p) => p.cedula && p.fechaRegistro && p.creadoEn), 'cada duplicado muestra cédula, fechas y servicios');
+
+  r = await asi.req('POST', `/pacientes/${naniId}/unificar`, { duplicadoId: dupId });
+  ok(r.status === 403, 'la Asistente no unifica → 403');
+  r = await ger.req('POST', `/pacientes/${naniId}/unificar`, { duplicadoId: naniId });
+  ok(r.status === 400, 'no unifica un paciente consigo mismo');
+  r = await ger.req('POST', `/pacientes/${naniId}/unificar`, { duplicadoId: dupId });
+  ok(r.status === 200 && r.data.movidos.servicios === 2 && r.data.movidos.felicitaciones === 1 && r.data.cedulaEliminada === '8800199', 'unifica: pasa servicios (también anulados) y felicitación', JSON.stringify(r.data));
+  ok(r.data.paciente.fechaRegistro === addDays(today, -30) && r.data.paciente.fechaNacimiento === '1984-12-09', 'conserva la fecha de registro más antigua y sus datos');
+  r = await asi.req('GET', '/pacientes/cedula/8800199');
+  ok(r.data.existe === false, 'el duplicado ya no existe');
+  r = await ger.req('GET', `/pacientes/${naniId}/historial`);
+  ok(r.data.servicios.length === 3, 'el paciente conservado tiene todos los servicios');
+  r = await ger.req('GET', `/pacientes/cumpleanos?mes=12`);
+  ok(r.data.cumpleaneros.filter((p) => p.nombre === 'Nani Lizet Orobio Valencia').length === 1 && r.data.cumpleaneros.find((p) => p.id === naniId).felicitado, 'sale una sola vez en cumpleañeros, felicitado');
+  r = await ger.req('GET', '/audit-logs?action=PACIENTES_UNIFICADOS');
+  ok(JSON.stringify(r.data).includes('8800199'), 'la unificación queda en auditoría con la cédula eliminada');
+  await asOwner(async (pg) => {
+    const { rows } = await pg.query("SELECT count(*)::int AS n FROM servicios_realizados_historial WHERE datos->>'paciente_id' = $1", [naniId]);
+    ok(rows[0].n === 3, 'el historial de servicios registra el cambio de paciente', String(rows[0].n));
+    const sr = await pg.query("SELECT 1 FROM pg_trigger WHERE tgname IN ('citas_guard','servicios_realizados_guard','pacientes_guard','pacientes_no_delete') AND tgenabled = 'D'");
+    ok(sr.rows.length === 0, 'las guardas quedan activas después de unificar');
+  });
+  r = await asi.req('POST', '/atenciones', { cedula: '8800101', items: [item] });
+  ok(r.status === 201 && !r.data.pacienteNuevo, 'al paciente existente se le agregan servicios por su cédula');
 } catch (err) {
   console.error(err);
   crashed = true;
