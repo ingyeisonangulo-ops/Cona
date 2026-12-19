@@ -207,6 +207,8 @@ try {
   const stats = { pacientes: 0, servicios: 0, citas: 0, ausencias: 0, cierres: 0 };
   const produccion = new Map(); // `${colab}|${anio}-${mes}` -> { puntos, dinero }
   const visitasHoy = [];
+  // Un mismo servicio no se repite para el paciente el mismo día (migración 015).
+  const yaRegistrados = new Set();
 
   async function registrarVisita(pacienteId, fecha, colaboradorId, hora, estadoCita = 'Cumplida') {
     const servicioCita = weighted(pesoServicio);
@@ -220,7 +222,12 @@ try {
     stats.citas++;
     if (estadoCita !== 'Cumplida') return citaId;
 
-    const items = [servicioCita, ...(chance(0.3) ? [weighted(pesoServicio)] : [])];
+    const items = [servicioCita, ...(chance(0.3) ? [weighted(pesoServicio)] : [])].filter((s, n, arr) => {
+      const clave = `${pacienteId}|${fecha}|${s.id}`;
+      if (arr.findIndex((x) => x.id === s.id) !== n || yaRegistrados.has(clave)) return false;
+      yaRegistrados.add(clave);
+      return true;
+    });
     const convenio = chance(0.25) ? pick(convenios) : null;
     for (const s of items) {
       const manual = chance(0.03);

@@ -3,7 +3,7 @@ import { PenLine } from 'lucide-react';
 import { addDays, colaboradoresPara, formatFecha, nombreConCargo, todayBogota, useCatalogos } from '../../components/business.jsx';
 import { Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Select, Spinner, TableWrap, td, th } from '../../components/ui.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { patch, put } from '../../lib/api.js';
+import { patch, post, put } from '../../lib/api.js';
 import { formatCOP, formatDateTime } from '../../lib/format.js';
 import { useResource } from '../../lib/useResource.js';
 
@@ -177,6 +177,49 @@ function AnularModal({ sr, onClose, onSaved }) {
   );
 }
 
+// Eliminación definitiva (solo Super Admin): pide motivo y confirmación.
+export function EliminarServicioModal({ sr, onClose, onSaved }) {
+  const [motivo, setMotivo] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  async function save() {
+    setSaving(true);
+    setError('');
+    try {
+      await post(`/servicios-realizados/${sr.id}/eliminar`, { motivo });
+      onSaved();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Eliminar servicio realizado"
+      description={`${sr.servicio} · ${formatFecha(sr.fecha)} · ${formatCOP(sr.valorCobrado)}`}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>
+            Cancelar
+          </Button>
+          <Button variant="secondary" loading={saving} disabled={motivo.trim().length < 5} onClick={save}>
+            Eliminar
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        {error && <Alert>{error}</Alert>}
+        <Alert>Se borra del paciente, de las métricas y de los puntos. No se puede deshacer; queda una copia en Auditoría.</Alert>
+        <Input label="Motivo de la eliminación" value={motivo} onChange={(e) => setMotivo(e.target.value)} hint="Mínimo 5 caracteres." />
+      </div>
+    </Modal>
+  );
+}
+
 export function RegistrosRecientes({ reloadKey, icons }) {
   const { can } = useAuth();
   const desde = addDays(todayBogota(), -7);
@@ -188,7 +231,7 @@ export function RegistrosRecientes({ reloadKey, icons }) {
     setModal(null);
     res.reload();
   };
-  const { Pencil, History, Ban } = icons;
+  const { Pencil, History, Ban, Trash2 } = icons;
 
   return (
     <section className="mt-8">
@@ -240,6 +283,9 @@ export function RegistrosRecientes({ reloadKey, icons }) {
                       {sr.estado !== 'anulado' && can('MANAGE_SERVICES') && (
                         <IconButton label="Anular" icon={Ban} className="hover:text-secondary" onClick={() => setModal({ kind: 'anular', sr })} />
                       )}
+                      {can('DELETE_SERVICES') && (
+                        <IconButton label="Eliminar" icon={Trash2} className="hover:text-secondary" onClick={() => setModal({ kind: 'eliminar', sr })} />
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -251,6 +297,7 @@ export function RegistrosRecientes({ reloadKey, icons }) {
       {modal?.kind === 'edit' && <EditModal sr={modal.sr} onClose={close} onSaved={saved} />}
       {modal?.kind === 'hist' && <HistorialModal sr={modal.sr} onClose={close} />}
       {modal?.kind === 'anular' && <AnularModal sr={modal.sr} onClose={close} onSaved={saved} />}
+      {modal?.kind === 'eliminar' && <EliminarServicioModal sr={modal.sr} onClose={close} onSaved={saved} />}
     </section>
   );
 }

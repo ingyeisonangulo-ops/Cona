@@ -30,6 +30,7 @@ try {
   const servicios = (await ger.req('GET', '/servicios?status=active')).data.servicios;
   const consulta = servicios.find((s) => s.nombre === 'Consulta de valoración'); // 60.000 / 10 pts, Odontología General
   const resina = servicios.find((s) => s.nombre === 'Resina dental'); // 150.000 / 25 pts
+  const otroServicio = servicios.find((s) => ![consulta.id, resina.id].includes(s.id) && s.cargos?.includes('Odontólogo'));
   const convenio = (await ger.req('GET', '/convenios')).data.convenios[0]; // 10% Odontología General
 
   // ---------------------------------------------------------------- Metas
@@ -74,9 +75,24 @@ try {
   r = await asi.req('POST', '/atenciones', {
     cedula: '1061234567',
     paciente: { nombre: 'Cambiado', apellido: 'Intento', telefono: '3000000000', medioOrigen: 'Otro', fechaNacimiento: '1980-01-01', genero: 'M', barrio: 'Centro' },
-    items: [{ servicioId: consulta.id, colaboradorId }],
+    items: [{ servicioId: null, colaboradorId, otros: { valor: 60000, motivo: 'Consulta de control' } }],
   });
-  ok(r.status === 201 && !r.data.pacienteNuevo && r.data.paciente.nombre === 'Ana', 'paciente existente: datos personales no se modifican');
+  ok(r.status === 201 && !r.data.pacienteNuevo && r.data.paciente.nombre === 'Ana', 'paciente existente: datos personales no se modifican', JSON.stringify(r.data));
+  // Mismo servicio, mismo paciente, mismo día: no se permite (tampoco con valor manual ni dentro de la misma atención).
+  r = await asi.req('POST', '/atenciones', { cedula: '1061234567', items: [{ servicioId: consulta.id, colaboradorId }] });
+  ok(r.status === 400 && r.data.error.code === 'BUSINESS_RULE' && r.data.error.message.includes('Consulta de valoración'), 'mismo servicio el mismo día → rechazado', JSON.stringify(r.data));
+  r = await asi.req('POST', '/atenciones', { cedula: '1061234567', items: [{ servicioId: consulta.id, colaboradorId, otros: { valor: 1000, motivo: 'Intento repetido' } }] });
+  ok(r.status === 400, 'mismo servicio con valor manual → rechazado');
+  r = await asi.req('POST', '/atenciones', { cedula: '1061234567', items: [{ servicioId: otroServicio.id, colaboradorId }, { servicioId: otroServicio.id, colaboradorId }] });
+  ok(r.status === 400, 'mismo servicio dos veces en la misma atención → rechazado (no se guarda nada)');
+  r = await asi.req('GET', '/servicios-realizados?estado=all');
+  ok(!r.data.servicios.some((x) => x.servicioId === otroServicio.id && x.paciente.cedula === '1061234567'), 'la atención rechazada no deja registros a medias');
+  r = await asi.req('POST', '/atenciones', { cedula: '1061234567', fecha: addDays(today, -1), items: [{ servicioId: consulta.id, colaboradorId }] });
+  const consultaAyer = r.data.servicios?.[0];
+  ok(r.status === 201, 'el mismo servicio otro día sí se permite');
+  r = await asi.req('PUT', `/servicios-realizados/${consultaAyer.id}`, { servicioId: consulta.id, colaboradorId, fecha: today });
+  ok(r.status === 400 && r.data.error.code === 'BUSINESS_RULE', 'editar a una fecha donde ya está el servicio → rechazado');
+  await sa.req('POST', `/servicios-realizados/${consultaAyer.id}/eliminar`, { motivo: 'Prueba de la regla' });
   r = await asi.req('POST', '/pacientes', { cedula: '1061234567', nombre: 'Otra', apellido: 'Persona', telefono: '3000000001', medioOrigen: 'Otro', fechaNacimiento: '1985-02-03', genero: 'F', barrio: 'Centro' });
   ok(r.status === 409 && r.data.error.message === 'El paciente ya está registrado', 'cédula duplicada → "El paciente ya está registrado"');
 
@@ -212,9 +228,9 @@ try {
   // ------------------------------------------------- Vista Colaborador
   r = await col.req('GET', '/mi-progreso');
   const prog = r.data;
-  // Puntos del mes: consulta 10 + resina 25 + consulta 10 = 45; bono recurrencia 100% → 25.
-  ok(r.status === 200 && prog.puntos.servicios === 45 && prog.puntos.bonoRecurrencia === 25 && prog.puntos.total === 70, 'puntos + bono de recurrencia', JSON.stringify(prog.puntos));
-  ok(prog.meta.puntos === 40 && prog.faltantes === 0 && prog.porcentaje === 175, 'meta, faltantes y % alcanzado');
+  // Puntos del mes: consulta 10 + resina 25 + "Otros" sin servicio 0 = 35; bono recurrencia 100% → 25.
+  ok(r.status === 200 && prog.puntos.servicios === 35 && prog.puntos.bonoRecurrencia === 25 && prog.puntos.total === 60, 'puntos + bono de recurrencia', JSON.stringify(prog.puntos));
+  ok(prog.meta.puntos === 40 && prog.faltantes === 0 && prog.porcentaje === 150, 'meta, faltantes y % alcanzado');
   ok(prog.semanas.length === 4 && prog.semanas.every((s) => typeof s.propuesta === 'number'), 'propuesta por semana');
   // Las citas se movieron a "ayer", que puede caer en el mes anterior.
   const [ya, ym] = addDays(today, -1).split('-').map(Number);
@@ -258,14 +274,14 @@ try {
   ok(r.status === 403, 'asistente no ve tablero gerencial');
   r = await ger.req('GET', `/tablero?anio=${anio}&mes=${mes}`);
   const t = r.data;
-  // Ingreso: 60.000 (editado) + 99.000 (manual) + 54.000? No: la 3.ª atención es consulta sin convenio = 60.000.
-  ok(r.status === 200 && t.kpis.ingresoTotal === 219000 && t.kpis.costoTotal === 75000 && t.kpis.utilidadNeta === 144000, 'KPIs ingreso/costo/utilidad', JSON.stringify(t.kpis));
-  ok(t.kpis.margen === 65.8 && t.kpis.serviciosRealizados === 3, 'margen % y servicios realizados');
+  // Ingreso: 60.000 (editado) + 99.000 (manual) + 60.000 ("Otros" sin servicio, sin costo).
+  ok(r.status === 200 && t.kpis.ingresoTotal === 219000 && t.kpis.costoTotal === 60000 && t.kpis.utilidadNeta === 159000, 'KPIs ingreso/costo/utilidad', JSON.stringify(t.kpis));
+  ok(t.kpis.margen === 72.6 && t.kpis.serviciosRealizados === 3, 'margen % y servicios realizados');
   ok(t.kpis.citasAgendadas >= 4, 'servicios agendados (citas del mes)');
   const c = t.colaboradores.find((x) => x.colaboradorId === colaboradorId);
-  ok(c.puntosTotales === 70 && c.comision === (70 - 40) * 2000 && c.dinero === 219000, 'comisión = (puntos − meta) × valor punto', JSON.stringify({ p: c.puntosTotales, com: c.comision }));
+  ok(c.puntosTotales === 60 && c.comision === (60 - 40) * 2000 && c.dinero === 219000, 'comisión = (puntos − meta) × valor punto', JSON.stringify({ p: c.puntosTotales, com: c.comision }));
   ok(c.semanas.length === 4 && c.semanas.every((w) => w.propuestaDinero != null), 'reporte semanal en puntos y dinero');
-  ok(t.servicios[0].cantidad === 2 && t.servicios.some((s) => s.clasificacion === 'mas_rentable'), 'ranking y clasificación de servicios');
+  ok(t.servicios.length === 3 && t.servicios.some((s) => s.servicioId === null && s.nombre === 'Otros (valor manual)') && t.servicios.some((s) => s.clasificacion === 'mas_rentable'), 'ranking y clasificación de servicios');
   ok(t.canales.some((x) => x.medioOrigen === 'Referido' && x.pacientes === 1), 'pacientes nuevos por medio de origen');
   ok(t.recurrencia.tasa === 100 && t.recurrencia.bonoPuntos === 25, 'recurrencia global y bono automático');
 
@@ -382,7 +398,7 @@ try {
   r = await asi.req('POST', '/atenciones', {
     cedula: '7700201',
     paciente: nuevoPaciente('Festejada', nacimientoDelMes),
-    items: [conCumple, { servicioId: resina.id, colaboradorId }, { ...item, otros: { valor: 70000, motivo: 'Tarifa especial' } }],
+    items: [conCumple, { servicioId: resina.id, colaboradorId }, { servicioId: null, colaboradorId, otros: { valor: 70000, motivo: 'Tarifa especial' } }],
   });
   ok(r.status === 201, 'aplicar el convenio Cumpleaños', JSON.stringify(r.data));
   const cuenta = r.data.servicios;
@@ -392,8 +408,8 @@ try {
   const pacienteCumple = r.data.paciente;
   const srCumple = cuenta.find((x) => x.valorCobrado === 48000);
 
-  r = await asi.req('POST', '/atenciones', { cedula: '7700201', items: [conCumple] });
-  ok(r.status === 201 && r.data.servicios[0].valorCobrado === 48000, 'el mismo día se puede registrar otro servicio con el descuento');
+  r = await asi.req('POST', '/atenciones', { cedula: '7700201', items: [{ servicioId: otroServicio.id, colaboradorId, convenioId: convenioCumple.id }] });
+  ok(r.status === 201 && r.data.servicios[0].valorCobrado === Math.round(otroServicio.valorPublico * 80) / 100, 'el mismo día se puede registrar otro servicio con el descuento');
   r = await asi.req('GET', `/pacientes/${pacienteCumple.id}/cumpleanos-uso?fecha=${hoyYmd}`);
   ok(r.status === 200 && r.data.usadoEn === hoyYmd, 'consulta del día en que se usó');
   if (dHoy !== '01') {
@@ -485,7 +501,7 @@ try {
     );
     return rows[0].id;
   });
-  r = await asi.req('POST', '/atenciones', { cedula: '8800199', items: [item, item] });
+  r = await asi.req('POST', '/atenciones', { cedula: '8800199', items: [item, { servicioId: resina.id, colaboradorId }] });
   ok(r.status === 201 && !r.data.pacienteNuevo, 'el duplicado antiguo recibe servicios por su cédula');
   await ger.req('PATCH', `/servicios-realizados/${r.data.servicios[0].id}/anular`, { motivo: 'Registro duplicado' });
   r = await ger.req('PATCH', `/pacientes/${dupId}/felicitacion`, { felicitado: true });
@@ -519,7 +535,7 @@ try {
     const sr = await pg.query("SELECT 1 FROM pg_trigger WHERE tgname IN ('citas_guard','servicios_realizados_guard','pacientes_guard','pacientes_no_delete') AND tgenabled = 'D'");
     ok(sr.rows.length === 0, 'las guardas quedan activas después de unificar');
   });
-  r = await asi.req('POST', '/atenciones', { cedula: '8800101', items: [item] });
+  r = await asi.req('POST', '/atenciones', { cedula: '8800101', items: [{ servicioId: otroServicio.id, colaboradorId }] });
   ok(r.status === 201 && !r.data.pacienteNuevo, 'al paciente existente se le agregan servicios por su cédula');
 
   // "Otros" sin servicio: se guarda con el valor manual; sin "Otros" el servicio es obligatorio.
@@ -551,6 +567,30 @@ try {
   r = await col.req('POST', '/ausencias', { pacienteId, fecha: today, accion: 'Cancela' });
   ok(r.status === 403, 'colaborador no registra ausencias → 403');
 
+
+  // Eliminación definitiva de un servicio realizado: solo Super Admin.
+  r = await asi.req('POST', `/servicios-realizados/${srSinServicio.id}/eliminar`, { motivo: 'Registro equivocado' });
+  ok(r.status === 403, 'la Asistente no elimina servicios → 403');
+  r = await ger.req('POST', `/servicios-realizados/${srSinServicio.id}/eliminar`, { motivo: 'Registro equivocado' });
+  ok(r.status === 403, 'el Gerente no elimina servicios → 403');
+  r = await sa.req('POST', `/servicios-realizados/${srSinServicio.id}/eliminar`, { motivo: 'x' });
+  ok(r.status === 400, 'eliminar exige motivo');
+  r = await sa.req('POST', `/servicios-realizados/${srSinServicio.id}/eliminar`, { motivo: 'Registro equivocado' });
+  ok(r.status === 200 && r.data.eliminado.id === srSinServicio.id, 'el Super Admin elimina el servicio', JSON.stringify(r.data));
+  r = await sa.req('POST', `/servicios-realizados/${srSinServicio.id}/eliminar`, { motivo: 'Registro equivocado' });
+  ok(r.status === 404, 'eliminar dos veces → 404');
+  r = await asi.req('GET', `/pacientes/${pacienteId}/historial`);
+  ok(!r.data.servicios.some((x) => x.id === srSinServicio.id), 'el servicio eliminado ya no aparece en el paciente');
+  r = await sa.req('GET', '/audit-logs?action=SERVICIO_REALIZADO_ELIMINADO');
+  ok(JSON.stringify(r.data).includes(srSinServicio.id) && JSON.stringify(r.data).includes('Registro equivocado'), 'la eliminación queda en auditoría con su motivo');
+  await asOwner(async (pg) => {
+    const { rows } = await pg.query('SELECT count(*)::int AS n FROM servicios_realizados_historial WHERE servicio_realizado_id = $1', [srSinServicio.id]);
+    ok(rows[0].n === 0, 'se borra también su historial');
+    const t = await pg.query("SELECT 1 FROM pg_trigger WHERE tgname IN ('servicios_realizados_no_delete','servicios_realizados_historial_no_update') AND tgenabled = 'D'");
+    ok(t.rows.length === 0, 'las guardas de no borrado quedan activas');
+  });
+  r = await asi.req('DELETE', `/servicios-realizados/${srConsulta.id}`);
+  ok(r.status === 404, 'sigue sin existir DELETE directo');
 } catch (err) {
   console.error(err);
   crashed = true;

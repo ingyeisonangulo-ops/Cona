@@ -314,6 +314,24 @@ serviciosRealizadosRouter.patch(
   ),
 );
 
+// Eliminación definitiva: solo Super Admin, con motivo. La copia completa del
+// servicio y de su historial queda en auditoría (inmutable).
+serviciosRealizadosRouter.post(
+  '/:id/eliminar',
+  requirePermission('DELETE_SERVICES'),
+  txRoute(
+    async (req, res) => {
+      const { id } = parse(idParam, req.params);
+      const { motivo } = parse(z.object({ motivo: z.string().trim().min(5, 'Indique el motivo (mín. 5 caracteres)').max(300) }), req.body ?? {});
+      const prev = mapSR(requireFound(await findSR(id)));
+      const { rows } = await db.query('SELECT app_eliminar_servicio_realizado($1) AS r', [id]);
+      res.locals.audit = { entityId: id, metadata: { motivo, servicio: prev, copia: rows[0].r } };
+      return { eliminado: { id, paciente: prev.paciente, servicio: prev.servicio, fecha: prev.fecha, valorCobrado: prev.valorCobrado } };
+    },
+    { audit: 'SERVICIO_REALIZADO_ELIMINADO', entityType: 'servicio_realizado' },
+  ),
+);
+
 // ---------------------------------------------------------------------------
 // /api/ausencias — el paciente no asistió en la fecha de atención (sin cita):
 // qué decidió (Cancela o Re-Agenda) y una observación. Inmutables.

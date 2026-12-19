@@ -22,6 +22,7 @@ export const PERMISSION_LABELS = {
   VIEW_AUDIT_LOGS: 'Ver bitácora de auditoría',
   MANAGE_USERS: 'Gestionar usuarios',
   MERGE_PATIENTS: 'Unificar pacientes duplicados',
+  DELETE_SERVICES: 'Eliminar servicios realizados',
 };
 
 export const ACTION_LABELS = {
@@ -47,6 +48,8 @@ export const ACTION_LABELS = {
   CATALOGO_IMPORTADO: 'Catálogo importado',
   PACIENTE_FELICITADO: 'Felicitación de cumpleaños',
   PACIENTES_UNIFICADOS: 'Pacientes unificados',
+  SERVICIO_REALIZADO_ELIMINADO: 'Servicio realizado eliminado',
+  AUSENCIA_REGISTRADA: 'Ausencia registrada',
   CATEGORIA_CREATED: 'Categoría creada',
   CATEGORIA_UPDATED: 'Categoría editada',
   CATEGORIA_STATUS_CHANGED: 'Estado de categoría',

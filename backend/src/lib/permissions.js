@@ -6,8 +6,11 @@ const matrix = JSON.parse(readFileSync(new URL('../../matrix.json', import.meta.
 export const ALL = 'ALL';
 export const ROLES = Object.freeze(Object.keys(matrix));
 
+// Permisos que ningún rol tiene por nombre: solo los recibe quien tiene ALL (Super Admin).
+export const SUPER_ADMIN_ONLY = Object.freeze(['DELETE_SERVICES']);
+
 export const ALL_PERMISSIONS = Object.freeze(
-  [...new Set(Object.values(matrix).flat())].filter((p) => p !== ALL).sort(),
+  [...new Set([...Object.values(matrix).flat(), ...SUPER_ADMIN_ONLY])].filter((p) => p !== ALL).sort(),
 );
 
 export function isValidRole(role) {

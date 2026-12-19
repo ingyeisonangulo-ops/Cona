@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { History, Pencil, Search, UserRound, Users } from 'lucide-react';
+import { History, Pencil, Search, Trash2, UserRound, Users } from 'lucide-react';
 import { EstadoBadge, GeneroField, MEDIOS_ORIGEN, colaboradoresPara, formatFecha, nombreConCargo, todayBogota, useCatalogos } from '../components/business.jsx';
 import { Alert, Badge, Button, Card, ConfirmModal, EmptyState, IconButton, Input, Modal, PageHeader, Select, Spinner, TableWrap, td, th } from '../components/ui.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -7,10 +7,24 @@ import { post, put } from '../lib/api.js';
 import { formatCOP, formatDateTime } from '../lib/format.js';
 import { useResource } from '../lib/useResource.js';
 import { useDebounced } from './catalog/shared.jsx';
+import { EliminarServicioModal } from './registro/Recientes.jsx';
 
 function HistorialModal({ paciente, onClose }) {
+  const { can } = useAuth();
   const res = useResource(`/pacientes/${paciente.id}/historial`);
+  const [eliminar, setEliminar] = useState(null);
   const d = res.data;
+  if (eliminar)
+    return (
+      <EliminarServicioModal
+        sr={eliminar}
+        onClose={() => setEliminar(null)}
+        onSaved={() => {
+          setEliminar(null);
+          res.reload();
+        }}
+      />
+    );
   return (
     <Modal open size="lg" onClose={onClose} title={`${paciente.nombre} ${paciente.apellido}`} description={`Cédula ${paciente.cedula} · ${paciente.telefono}`}>
       {res.loading ? (
@@ -34,8 +48,9 @@ function HistorialModal({ paciente, onClose }) {
                         {s.convenio ? ` · ${s.convenio}` : ''}
                       </p>
                     </div>
-                    <span className="font-semibold">
+                    <span className="flex items-center gap-2 font-semibold">
                       {formatCOP(s.valorCobrado)} {s.estado === 'anulado' && <Badge tone="secondary">Anulado</Badge>}
+                      {can('DELETE_SERVICES') && <IconButton label="Eliminar servicio" icon={Trash2} className="hover:text-secondary" onClick={() => setEliminar(s)} />}
                     </span>
                   </li>
                 ))}

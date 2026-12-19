@@ -179,6 +179,12 @@ export default function RegistroPage() {
   async function onSubmit(e) {
     e.preventDefault();
     if (!lookup) return buscar();
+    const elegidos = itemsVigentes.map((i) => i.servicioId).filter(Boolean);
+    const repetido = elegidos.find((id, n) => elegidos.indexOf(id) !== n);
+    if (repetido) {
+      setError(`"${cat.servicios.find((s) => s.id === repetido)?.nombre}" está dos veces: el mismo servicio no se puede registrar dos veces el mismo día.`);
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -400,7 +406,7 @@ export default function RegistroPage() {
         />
       )}
 
-      <RegistrosRecientes reloadKey={reload} icons={{ Pencil, History, Ban }} />
+      <RegistrosRecientes reloadKey={reload} icons={{ Pencil, History, Ban, Trash2 }} />
     </>
   );
 }
