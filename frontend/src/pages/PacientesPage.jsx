@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { History, Pencil, Search, Trash2, UserRound, Users } from 'lucide-react';
-import { EstadoBadge, GeneroField, MEDIOS_ORIGEN, colaboradoresPara, formatFecha, nombreConCargo, todayBogota, useCatalogos } from '../components/business.jsx';
-import { Alert, Badge, Button, Card, ConfirmModal, EmptyState, IconButton, Input, Modal, PageHeader, Select, Spinner, TableWrap, td, th } from '../components/ui.jsx';
+import { CalendarDays, History, Pencil, Search, Trash2, UserRound, Users } from 'lucide-react';
+import { EstadoBadge, GeneroField, MEDIOS_ORIGEN, MESES, MonthPicker, colaboradoresPara, formatFecha, nombreConCargo, todayBogota, useCatalogos, usePeriodo } from '../components/business.jsx';
+import { Alert, Badge, Button, Card, ConfirmModal, EmptyState, IconButton, Input, Modal, PageHeader, Segmented, Select, Spinner, TableWrap, td, th } from '../components/ui.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { post, put } from '../lib/api.js';
 import { formatCOP, formatDateTime } from '../lib/format.js';
@@ -100,7 +100,7 @@ function HistorialModal({ paciente, onClose }) {
 // Servicios vigentes del paciente con su valor; se puede cambiar el servicio
 // (el valor se recalcula en el servidor). Si el colaborador no realiza el nuevo
 // servicio, hay que elegir otro.
-function ServiciosPaciente({ servicios, catalogo, cambios, setCambios }) {
+function ServiciosPaciente({ servicios, catalogo, cambios, setCambios, onEliminar }) {
   if (servicios.length === 0) return <p className="text-sm text-muted">Sin servicios registrados.</p>;
   const setCambio = (sr, patch) =>
     setCambios((c) => {
@@ -151,11 +151,15 @@ function ServiciosPaciente({ servicios, catalogo, cambios, setCambios }) {
                 <p className="self-end pb-2 text-muted">{sr.colaborador}</p>
               )}
             </div>
-            <p className="font-semibold md:pb-2 md:text-right">
-              {formatCOP(sr.valorCobrado)}
-              {sr.valorManual && <span className="block text-xs font-normal text-secondary">Valor manual</span>}
-              {cambio && <span className="block text-xs font-normal text-muted">Se recalcula al guardar</span>}
-            </p>
+            <div className="flex items-center gap-2 md:pb-2">
+              <p className="font-semibold md:text-right">
+                {formatCOP(sr.valorCobrado)}
+                {sr.costoAplicado != null && <span className="block text-xs font-normal text-muted">Costo {formatCOP(sr.costoAplicado)}</span>}
+                {sr.valorManual && <span className="block text-xs font-normal text-secondary">Valor manual</span>}
+                {cambio && <span className="block text-xs font-normal text-muted">Se recalcula al guardar</span>}
+              </p>
+              {onEliminar && <IconButton label="Eliminar servicio" icon={Trash2} className="hover:text-secondary" onClick={() => onEliminar(sr)} />}
+            </div>
           </li>
         );
       })}
@@ -170,6 +174,8 @@ function EditModal({ paciente, onClose, onSaved }) {
   const catalogo = useCatalogos({ convenios: false });
   const servicios = (hist.data?.servicios ?? []).filter((s) => s.estado === 'registrado');
   const [cambios, setCambios] = useState({}); // { [servicioRealizadoId]: { servicioId, colaboradorId } }
+  const [eliminar, setEliminar] = useState(null);
+  const [eliminados, setEliminados] = useState(0);
   const [form, setForm] = useState({
     nombre: paciente.nombre,
     apellido: paciente.apellido,
@@ -206,16 +212,31 @@ function EditModal({ paciente, onClose, onSaved }) {
       setSaving(false);
     }
   }
+  // Si se eliminó algún servicio, al cerrar se recarga la lista.
+  const cerrar = eliminados ? onSaved : onClose;
+  if (eliminar)
+    return (
+      <EliminarServicioModal
+        sr={eliminar}
+        onClose={() => setEliminar(null)}
+        onSaved={() => {
+          setCambios(({ [eliminar.id]: _, ...rest }) => rest);
+          setEliminar(null);
+          setEliminados((n) => n + 1);
+          hist.reload();
+        }}
+      />
+    );
   return (
     <Modal
       open
       size={verServicios ? 'lg' : undefined}
-      onClose={onClose}
+      onClose={cerrar}
       title="Editar paciente"
       description={`Cédula ${paciente.cedula} (no modificable)`}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={cerrar}>
             Cancelar
           </Button>
           <Button type="submit" form="pac-edit" loading={saving}>
@@ -245,7 +266,7 @@ function EditModal({ paciente, onClose, onSaved }) {
             ) : hist.error || catalogo.error ? (
               <Alert>{hist.error || catalogo.error}</Alert>
             ) : (
-              <ServiciosPaciente servicios={servicios} catalogo={catalogo} cambios={cambios} setCambios={setCambios} />
+              <ServiciosPaciente servicios={servicios} catalogo={catalogo} cambios={cambios} setCambios={setCambios} onEliminar={can('DELETE_SERVICES') ? setEliminar : null} />
             )}
           </section>
         )}
@@ -367,7 +388,10 @@ export default function PacientesPage() {
   const { can } = useAuth();
   const [q, setQ] = useState('');
   const debounced = useDebounced(q);
-  const res = useResource(`/pacientes?q=${encodeURIComponent(debounced)}`);
+  const [porMes, setPorMes] = useState(false);
+  const [periodo, move] = usePeriodo();
+  const filtroMes = porMes ? `&anio=${periodo.anio}&mes=${periodo.mes}` : '';
+  const res = useResource(`/pacientes?q=${encodeURIComponent(debounced)}${filtroMes}`);
   const [modal, setModal] = useState(null);
   const list = res.data?.pacientes ?? [];
 
@@ -375,7 +399,7 @@ export default function PacientesPage() {
     <>
       <PageHeader
         title="Pacientes"
-        description="Búsqueda por cédula o nombre (máx. 50 resultados)."
+        description={porMes ? `Pacientes atendidos en ${MESES[periodo.mes - 1].toLowerCase()} de ${periodo.anio} (con al menos un servicio).` : 'Búsqueda por cédula o nombre (máx. 50 resultados).'}
         actions={
           can('MERGE_PATIENTS') && (
             <Button variant="outline" icon={Users} onClick={() => setModal({ kind: 'dup' })}>
@@ -384,6 +408,19 @@ export default function PacientesPage() {
           )
         }
       />
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <Segmented
+          label="Filtrar pacientes"
+          value={porMes ? 'mes' : 'todos'}
+          onChange={(v) => setPorMes(v === 'mes')}
+          options={[
+            { value: 'todos', label: 'Todos' },
+            { value: 'mes', label: 'Atendidos en el mes', icon: CalendarDays },
+          ]}
+        />
+        {porMes && <MonthPicker periodo={periodo} onMove={move} />}
+        {porMes && res.data && <span className="text-sm text-muted">{list.length} paciente(s)</span>}
+      </div>
       <label className="relative mb-4 block">
         <span className="sr-only">Buscar paciente</span>
         <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" aria-hidden />
@@ -412,6 +449,7 @@ export default function PacientesPage() {
                 <th className={th}>Teléfono</th>
                 <th className={th}>Origen</th>
                 <th className={th}>Registro</th>
+                {porMes && <th className={th}>Servicios del mes</th>}
                 <th className={th}>Acciones</th>
               </tr>
             </thead>
@@ -427,6 +465,12 @@ export default function PacientesPage() {
                     <Badge tone="muted">{p.medioOrigen}</Badge>
                   </td>
                   <td className={`${td} whitespace-nowrap text-muted`}>{formatFecha(p.fechaRegistro)}</td>
+                  {porMes && (
+                    <td className={`${td} whitespace-nowrap`}>
+                      {p.serviciosMes}
+                      <span className="block text-xs text-muted">Última: {formatFecha(p.ultimaAtencion)}</span>
+                    </td>
+                  )}
                   <td className={td}>
                     <div className="flex gap-1">
                       {can('VIEW_PATIENT_HISTORY') && <IconButton label="Historial" icon={History} onClick={() => setModal({ kind: 'hist', p })} />}

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../db.js';
 import { HttpError, badRequest, requireFound } from '../lib/errors.js';
 import { parse, txRoute } from '../lib/txRoute.js';
+import { hasPermission } from '../lib/permissions.js';
 import { requirePermission } from '../middleware/authorize.js';
 import { monthBounds, todayParts } from '../services/metrics.js';
 
@@ -46,7 +47,12 @@ export const pacienteDatosSchema = z.object({
 const pacienteEdicionSchema = pacienteDatosSchema.partial({ fechaNacimiento: true, genero: true, barrio: true });
 
 const idParam = z.object({ id: z.uuid('Identificador inválido') });
-const searchQuery = z.object({ q: z.string().trim().max(80).default('') });
+// Con anio y mes: solo pacientes atendidos (con algún servicio vigente) en ese mes.
+const searchQuery = z.object({
+  q: z.string().trim().max(80).default(''),
+  anio: z.coerce.number().int().min(2020).max(2100).optional(),
+  mes: z.coerce.number().int().min(1).max(12).optional(),
+});
 
 export const mapPaciente = (r) => ({
   id: r.id,
@@ -128,16 +134,26 @@ pacientesRouter.get(
   '/',
   requirePermission('SEARCH_PATIENTS'),
   txRoute(async (req) => {
-    const { q } = parse(searchQuery, req.query);
+    const { q, anio, mes } = parse(searchQuery, req.query);
     const term = q.replace(/[.\s-]/g, '').toUpperCase();
+    const periodo = anio && mes ? monthBounds(anio, mes) : null;
     const { rows } = await db.query(
-      `SELECT * FROM pacientes
-       WHERE $1 = '' OR cedula LIKE $2 || '%' OR (nombre || ' ' || apellido) ILIKE '%' || $1 || '%'
-       ORDER BY apellido, nombre
-       LIMIT 50`,
-      [q, term],
+      `SELECT p.*, a.servicios_mes, a.ultima_atencion
+       FROM pacientes p
+       LEFT JOIN LATERAL (
+         SELECT count(*)::int AS servicios_mes, max(sr.fecha)::text AS ultima_atencion
+         FROM servicios_realizados sr
+         WHERE sr.paciente_id = p.id AND sr.estado = 'registrado' AND sr.fecha >= $3::date AND sr.fecha < $4::date
+       ) a ON $3::date IS NOT NULL
+       WHERE ($1 = '' OR p.cedula LIKE $2 || '%' OR (p.nombre || ' ' || p.apellido) ILIKE '%' || $1 || '%')
+         AND ($3::date IS NULL OR a.servicios_mes > 0)
+       ORDER BY p.apellido, p.nombre
+       LIMIT $5`,
+      [q, term, periodo?.desde ?? null, periodo?.hasta ?? null, periodo ? 500 : 50],
     );
-    return { pacientes: rows.map(mapPaciente) };
+    return {
+      pacientes: rows.map((r) => ({ ...mapPaciente(r), ...(periodo && { serviciosMes: r.servicios_mes, ultimaAtencion: r.ultima_atencion }) })),
+    };
   }),
 );
 
@@ -319,7 +335,7 @@ pacientesRouter.get(
     const p = requireFound((await db.query('SELECT * FROM pacientes WHERE id = $1', [id])).rows[0]);
     const servicios = await db.query(
       `SELECT sr.id, sr.fecha, sr.valor_cobrado, sr.estado, sr.puntos, sr.servicio_id, sr.colaborador_id, sr.convenio_id,
-              sr.valor_manual, sr.motivo_valor_manual, coalesce(s.nombre, 'Otros (valor manual)') AS servicio,
+              sr.valor_manual, sr.motivo_valor_manual, sr.costo_aplicado, coalesce(s.nombre, 'Otros (valor manual)') AS servicio,
               u.full_name AS colaborador, cv.nombre AS convenio
        FROM servicios_realizados sr
        LEFT JOIN servicios s ON s.id = sr.servicio_id
@@ -336,6 +352,7 @@ pacientesRouter.get(
        ORDER BY c.fecha DESC, c.hora DESC`,
       [id],
     );
+    const verCosto = hasPermission(req.user.role, 'MANAGE_SERVICES');
     const ausencias = await db.query(
       `SELECT a.id, a.fecha, a.accion, a.observacion, a.created_at, u.full_name AS usuario
        FROM ausencias_paciente a JOIN users u ON u.id = a.usuario_id
@@ -355,6 +372,8 @@ pacientesRouter.get(
         convenioId: r.convenio_id,
         convenio: r.convenio,
         valorCobrado: Number(r.valor_cobrado),
+        // El costo para la clínica solo lo ve quien administra el catálogo.
+        ...(verCosto && { costoAplicado: Number(r.costo_aplicado) }),
         valorManual: r.valor_manual,
         motivoValorManual: r.motivo_valor_manual,
         estado: r.estado,

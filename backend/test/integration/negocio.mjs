@@ -591,6 +591,20 @@ try {
   });
   r = await asi.req('DELETE', `/servicios-realizados/${srConsulta.id}`);
   ok(r.status === 404, 'sigue sin existir DELETE directo');
+
+  // Pacientes atendidos en un mes y costo visible solo para quien administra el catálogo.
+  r = await asi.req('GET', `/pacientes?anio=${anio}&mes=${mes}`);
+  const atendido = r.data.pacientes?.find((x) => x.id === pacienteId);
+  ok(r.status === 200 && atendido?.serviciosMes >= 1 && atendido.ultimaAtencion === today, 'filtro de atendidos en el mes', JSON.stringify(atendido));
+  ok(r.data.pacientes.every((x) => x.serviciosMes > 0), 'el filtro solo trae pacientes con servicios en el mes');
+  r = await asi.req('GET', `/pacientes?anio=${anio - 1}&mes=${mes}`);
+  ok(r.status === 200 && !r.data.pacientes.some((x) => x.id === pacienteId), 'otro mes sin servicios: no aparece');
+  r = await asi.req('GET', '/pacientes?q=1061234567');
+  ok(r.data.pacientes[0]?.serviciosMes === undefined, 'sin mes, la búsqueda no cambia');
+  r = await asi.req('GET', `/pacientes/${pacienteId}/historial`);
+  ok(r.data.servicios.every((x) => x.costoAplicado === undefined), 'la Asistente no ve el costo en el historial del paciente');
+  r = await sa.req('GET', `/pacientes/${pacienteId}/historial`);
+  ok(r.data.servicios.every((x) => typeof x.costoAplicado === 'number'), 'el Super Admin ve el costo en el historial del paciente');
 } catch (err) {
   console.error(err);
   crashed = true;
