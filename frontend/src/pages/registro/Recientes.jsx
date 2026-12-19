@@ -19,7 +19,7 @@ export function CheckboxNote({ onClick }) {
 function EditModal({ sr, onClose, onSaved }) {
   const cat = useCatalogos();
   const [form, setForm] = useState({
-    servicioId: sr.servicioId,
+    servicioId: sr.servicioId ?? '',
     colaboradorId: sr.colaboradorId,
     convenioId: sr.convenioId ?? '',
     fecha: sr.fecha,
@@ -36,6 +36,7 @@ function EditModal({ sr, onClose, onSaved }) {
     try {
       await put(`/servicios-realizados/${sr.id}`, {
         ...form,
+        servicioId: form.servicioId || null,
         convenioId: form.convenioId || null,
         otros: form.otros ? { valor: Number(form.otros.valor), motivo: form.otros.motivo } : null,
       });
@@ -66,7 +67,8 @@ function EditModal({ sr, onClose, onSaved }) {
     >
       <form id="sr-edit" onSubmit={save} className="grid gap-4 md:grid-cols-2">
         {error && <Alert className="md:col-span-2">{error}</Alert>}
-        <Select label="Servicio" value={form.servicioId} onChange={set('servicioId')}>
+        <Select label="Servicio" required={!form.otros} value={form.servicioId} onChange={set('servicioId')}>
+          <option value="">{form.otros ? 'Sin servicio (opcional)' : 'Seleccione…'}</option>
           {cat.servicios.map((s) => (
             <option key={s.id} value={s.id}>
               {s.nombre}

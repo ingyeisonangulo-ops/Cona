@@ -4,7 +4,7 @@ import { db } from '../db.js';
 import { badRequest, requireFound } from '../lib/errors.js';
 import { parse, txRoute } from '../lib/txRoute.js';
 import { requirePermission } from '../middleware/authorize.js';
-import { valorConDescuento } from '../services/metrics.js';
+import { monthBounds, todayParts, valorConDescuento } from '../services/metrics.js';
 import { cedulaField, findPacienteByCedula, insertPaciente, mapPaciente, pacienteDatosSchema, usoConvenioCumpleanos } from './pacientes.js';
 import { canSeeCost } from './catalog.js';
 
@@ -21,12 +21,15 @@ const otrosSchema = z.object({
   motivo: z.string().trim().min(5, 'Explique el motivo del valor manual (mín. 5 caracteres)').max(300),
 });
 
-const itemSchema = z.object({
-  servicioId: z.uuid('Seleccione un servicio'),
+// El servicio es obligatorio, salvo en "Otros" (valor manual).
+const itemBase = z.object({
+  servicioId: z.uuid('Seleccione un servicio').nullable().optional(),
   colaboradorId: z.uuid('Seleccione el colaborador'),
   convenioId: z.uuid().nullable().optional(),
   otros: otrosSchema.nullable().optional(),
 });
+const servicioRequerido = [(i) => Boolean(i.servicioId || i.otros), { message: 'Seleccione un servicio', path: ['servicioId'] }];
+const itemSchema = itemBase.refine(...servicioRequerido);
 
 const atencionSchema = z.object({
   cedula: cedulaField,
@@ -43,6 +46,22 @@ const atencionSchema = z.object({
  * El convenio Cumpleaños tiene un solo porcentaje para todas las categorías.
  */
 async function computeItem(item) {
+  // "Otros" sin servicio: solo el valor manual; sin convenio, costo ni puntos.
+  if (!item.servicioId) {
+    const valor = Math.round(item.otros.valor * 100) / 100;
+    return {
+      servicioId: null,
+      colaboradorId: item.colaboradorId,
+      convenioId: null,
+      valorLista: valor,
+      descuentoPct: 0,
+      valorCobrado: valor,
+      costoAplicado: 0,
+      puntos: 0,
+      valorManual: true,
+      motivoValorManual: item.otros.motivo,
+    };
+  }
   const s = (await db.query('SELECT * FROM servicios WHERE id = $1', [item.servicioId])).rows[0];
   if (!s || s.status !== 'active') throw badRequest('El servicio no existe o está inactivo', 'INVALID_SERVICIO');
 
@@ -84,11 +103,12 @@ async function assertConvenioCumpleanos({ pacienteId, fechaNacimiento, fecha, ex
 
 const convenioCumpleanosId = async () => (await db.query("SELECT id FROM convenios WHERE tipo = 'cumpleanos'")).rows[0]?.id;
 
-const SR_SELECT = `SELECT sr.*, s.nombre AS servicio_nombre, u.full_name AS colaborador_nombre,
+export const SERVICIO_MANUAL = 'Otros (valor manual)';
+const SR_SELECT = `SELECT sr.*, coalesce(s.nombre, '${SERVICIO_MANUAL}') AS servicio_nombre, u.full_name AS colaborador_nombre,
     cv.nombre AS convenio_nombre, p.cedula, p.nombre AS paciente_nombre, p.apellido AS paciente_apellido,
     ur.full_name AS registrado_por
   FROM servicios_realizados sr
-  JOIN servicios s ON s.id = sr.servicio_id
+  LEFT JOIN servicios s ON s.id = sr.servicio_id
   JOIN users u ON u.id = sr.colaborador_id
   JOIN users ur ON ur.id = sr.usuario_registro_id
   JOIN pacientes p ON p.id = sr.paciente_id
@@ -245,7 +265,7 @@ serviciosRealizadosRouter.get(
   }),
 );
 
-const editSchema = itemSchema.extend({ fecha: fechaField });
+const editSchema = itemBase.extend({ fecha: fechaField }).refine(...servicioRequerido);
 
 serviciosRealizadosRouter.put(
   '/:id',
@@ -292,4 +312,72 @@ serviciosRealizadosRouter.patch(
     },
     { audit: 'SERVICIO_REALIZADO_ANULADO', entityType: 'servicio_realizado' },
   ),
+);
+
+// ---------------------------------------------------------------------------
+// /api/ausencias — el paciente no asistió en la fecha de atención (sin cita):
+// qué decidió (Cancela o Re-Agenda) y una observación. Inmutables.
+// ---------------------------------------------------------------------------
+export const ausenciasRouter = Router();
+export const ACCIONES_AUSENCIA = ['Cancela', 'Re-Agenda'];
+
+const ausenciaSchema = z.object({
+  pacienteId: z.uuid('Busque primero al paciente por su cédula'),
+  fecha: fechaField,
+  accion: z.enum(ACCIONES_AUSENCIA, { message: 'Seleccione Cancela o Re-Agenda' }),
+  observacion: z.string().trim().max(1000, 'Observación muy larga').optional(),
+});
+
+const AUSENCIA_SELECT = `SELECT a.id, a.fecha, a.accion, a.observacion, a.created_at, u.full_name AS usuario,
+    p.id AS paciente_id, p.cedula, p.nombre || ' ' || p.apellido AS paciente, p.telefono
+  FROM ausencias_paciente a
+  JOIN pacientes p ON p.id = a.paciente_id
+  JOIN users u ON u.id = a.usuario_id`;
+
+export const mapAusencia = (r) => ({
+  id: r.id,
+  fecha: r.fecha,
+  accion: r.accion,
+  observacion: r.observacion,
+  registradoPor: r.usuario,
+  registradoEn: r.created_at,
+  paciente: { id: r.paciente_id, cedula: r.cedula, nombre: r.paciente, telefono: r.telefono },
+});
+
+ausenciasRouter.post(
+  '/',
+  requirePermission('REGISTER_SERVICES'),
+  txRoute(
+    async (req, res) => {
+      const d = parse(ausenciaSchema, req.body ?? {});
+      requireFound((await db.query('SELECT id FROM pacientes WHERE id = $1', [d.pacienteId])).rows[0]);
+      const { rows } = await db.query(
+        `INSERT INTO ausencias_paciente (organization_id, paciente_id, fecha, accion, observacion, usuario_id)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [req.user.organizationId, d.pacienteId, d.fecha, d.accion, d.observacion || null, req.user.id],
+      );
+      res.locals.status = 201;
+      res.locals.audit = { entityId: rows[0].id, metadata: { pacienteId: d.pacienteId, fecha: d.fecha, accion: d.accion } };
+      return { ausencia: mapAusencia((await db.query(`${AUSENCIA_SELECT} WHERE a.id = $1`, [rows[0].id])).rows[0]) };
+    },
+    { audit: 'AUSENCIA_REGISTRADA', entityType: 'ausencia_paciente' },
+  ),
+);
+
+ausenciasRouter.get(
+  '/',
+  requirePermission('CLOSE_ABSENCES'),
+  txRoute(async (req) => {
+    const t = todayParts();
+    const { anio, mes } = parse(
+      z.object({
+        anio: z.coerce.number().int().min(2020).max(2100).default(t.anio),
+        mes: z.coerce.number().int().min(1).max(12).default(t.mes),
+      }),
+      req.query,
+    );
+    const { desde, hasta } = monthBounds(anio, mes);
+    const { rows } = await db.query(`${AUSENCIA_SELECT} WHERE a.fecha >= $1 AND a.fecha < $2 ORDER BY a.fecha DESC, a.created_at DESC LIMIT 500`, [desde, hasta]);
+    return { anio, mes, ausencias: rows.map(mapAusencia) };
+  }),
 );

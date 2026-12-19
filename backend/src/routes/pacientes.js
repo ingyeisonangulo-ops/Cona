@@ -318,10 +318,11 @@ pacientesRouter.get(
     const { id } = parse(idParam, req.params);
     const p = requireFound((await db.query('SELECT * FROM pacientes WHERE id = $1', [id])).rows[0]);
     const servicios = await db.query(
-      `SELECT sr.id, sr.fecha, sr.valor_cobrado, sr.estado, sr.puntos, s.nombre AS servicio,
+      `SELECT sr.id, sr.fecha, sr.valor_cobrado, sr.estado, sr.puntos, sr.servicio_id, sr.colaborador_id, sr.convenio_id,
+              sr.valor_manual, sr.motivo_valor_manual, coalesce(s.nombre, 'Otros (valor manual)') AS servicio,
               u.full_name AS colaborador, cv.nombre AS convenio
        FROM servicios_realizados sr
-       JOIN servicios s ON s.id = sr.servicio_id
+       LEFT JOIN servicios s ON s.id = sr.servicio_id
        JOIN users u ON u.id = sr.colaborador_id
        LEFT JOIN convenios cv ON cv.id = sr.convenio_id
        WHERE sr.paciente_id = $1
@@ -335,18 +336,38 @@ pacientesRouter.get(
        ORDER BY c.fecha DESC, c.hora DESC`,
       [id],
     );
+    const ausencias = await db.query(
+      `SELECT a.id, a.fecha, a.accion, a.observacion, a.created_at, u.full_name AS usuario
+       FROM ausencias_paciente a JOIN users u ON u.id = a.usuario_id
+       WHERE a.paciente_id = $1
+       ORDER BY a.fecha DESC, a.created_at DESC`,
+      [id],
+    );
     return {
       paciente: mapPaciente(p),
       servicios: servicios.rows.map((r) => ({
         id: r.id,
         fecha: r.fecha,
+        servicioId: r.servicio_id,
         servicio: r.servicio,
+        colaboradorId: r.colaborador_id,
         colaborador: r.colaborador,
+        convenioId: r.convenio_id,
         convenio: r.convenio,
         valorCobrado: Number(r.valor_cobrado),
+        valorManual: r.valor_manual,
+        motivoValorManual: r.motivo_valor_manual,
         estado: r.estado,
       })),
       citas: citas.rows,
+      ausencias: ausencias.rows.map((a) => ({
+        id: a.id,
+        fecha: a.fecha,
+        accion: a.accion,
+        observacion: a.observacion,
+        registradoPor: a.usuario,
+        registradoEn: a.created_at,
+      })),
     };
   }),
 );

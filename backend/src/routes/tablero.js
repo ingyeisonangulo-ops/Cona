@@ -173,11 +173,11 @@ tableroRouter.get(
 
     const servicios = (
       await db.query(
-        `SELECT s.id, s.nombre, c.nombre AS categoria, count(*)::int AS cantidad,
+        `SELECT s.id, coalesce(s.nombre, 'Otros (valor manual)') AS nombre, coalesce(c.nombre, 'Otros') AS categoria, count(*)::int AS cantidad,
                 sum(sr.valor_cobrado) AS ingreso, sum(sr.costo_aplicado) AS costo
          FROM servicios_realizados sr
-         JOIN servicios s ON s.id = sr.servicio_id
-         JOIN categorias c ON c.id = s.categoria_id
+         LEFT JOIN servicios s ON s.id = sr.servicio_id
+         LEFT JOIN categorias c ON c.id = s.categoria_id
          WHERE sr.estado = 'registrado' AND sr.fecha >= $1 AND sr.fecha < $2
          GROUP BY s.id, s.nombre, c.nombre
          ORDER BY cantidad DESC, s.nombre`,

@@ -91,6 +91,12 @@ try {
   // Edición con historial inmutable
   r = await asi.req('PUT', `/servicios-realizados/${srConsulta.id}`, { servicioId: consulta.id, colaboradorId, convenioId: null, fecha: today });
   ok(r.status === 200 && r.data.servicio.valorCobrado === 60000, 'editar servicio realizado recalcula valor');
+  r = await asi.req('GET', `/pacientes/${pacienteId}/historial`);
+  const enHist = r.data.servicios?.find((s) => s.id === srResina.id);
+  ok(
+    r.status === 200 && enHist?.servicioId === resina.id && enHist.colaboradorId === colaboradorId && enHist.valorManual && enHist.valorCobrado === 99000,
+    'Asistente ve en el paciente el servicio y su valor (con lo necesario para cambiarlo)',
+  );
   r = await asi.req('GET', `/servicios-realizados/${srConsulta.id}/historial`);
   ok(r.data.historial.length === 2 && r.data.historial[1].operacion === 'UPDATE' && r.data.historial[1].usuario, 'historial registra quién y cuándo editó');
   r = await asi.req('PATCH', `/servicios-realizados/${srResina.id}/anular`, { motivo: 'Registro duplicado' });
@@ -515,6 +521,36 @@ try {
   });
   r = await asi.req('POST', '/atenciones', { cedula: '8800101', items: [item] });
   ok(r.status === 201 && !r.data.pacienteNuevo, 'al paciente existente se le agregan servicios por su cédula');
+
+  // "Otros" sin servicio: se guarda con el valor manual; sin "Otros" el servicio es obligatorio.
+  r = await asi.req('POST', '/atenciones', { cedula: '1061234567', items: [{ servicioId: null, colaboradorId, otros: { valor: 30000, motivo: 'Ajuste de prótesis' } }] });
+  const srSinServicio = r.data.servicios?.[0];
+  ok(
+    r.status === 201 && srSinServicio.servicioId === null && srSinServicio.servicio === 'Otros (valor manual)' && srSinServicio.valorCobrado === 30000 && srSinServicio.puntos === 0,
+    '"Otros" permite registrar sin servicio',
+    JSON.stringify(r.data),
+  );
+  r = await asi.req('POST', '/atenciones', { cedula: '1061234567', items: [{ servicioId: null, colaboradorId }] });
+  ok(r.status === 400, 'sin "Otros" el servicio es obligatorio');
+  r = await asi.req('PUT', `/servicios-realizados/${srSinServicio.id}`, { servicioId: null, colaboradorId, fecha: today, otros: { valor: 35000, motivo: 'Ajuste de prótesis' } });
+  ok(r.status === 200 && r.data.servicio.valorCobrado === 35000, 'editar "Otros" sin servicio');
+  r = await asi.req('PUT', `/servicios-realizados/${srSinServicio.id}`, { servicioId: null, colaboradorId, fecha: today });
+  ok(r.status === 400, 'editar: quitar "Otros" sin servicio → 400');
+
+  // Ausente desde el registro de servicios: Cancela o Re-Agenda + observación.
+  r = await asi.req('POST', '/ausencias', { pacienteId, fecha: today, accion: 'Re-Agenda', observacion: 'Llamó, viene la próxima semana' });
+  ok(r.status === 201 && r.data.ausencia.accion === 'Re-Agenda' && r.data.ausencia.registradoPor === 'Asistente de Pruebas', 'registrar ausencia del paciente');
+  r = await asi.req('POST', '/ausencias', { pacienteId, fecha: today, accion: 'Otra cosa' });
+  ok(r.status === 400, 'ausencia: acción inválida → 400');
+  r = await asi.req('POST', '/ausencias', { pacienteId, fecha: addDays(today, 2), accion: 'Cancela' });
+  ok(r.status === 400, 'ausencia: fecha futura → 400');
+  r = await asi.req('GET', '/ausencias');
+  ok(r.status === 200 && r.data.ausencias.some((a) => a.paciente.id === pacienteId && a.observacion === 'Llamó, viene la próxima semana'), 'ausencias del mes en Inasistencias');
+  r = await asi.req('GET', `/pacientes/${pacienteId}/historial`);
+  ok(r.data.ausencias?.length === 1 && r.data.servicios.some((s) => s.servicio === 'Otros (valor manual)'), 'historial del paciente incluye ausencias y "Otros"');
+  r = await col.req('POST', '/ausencias', { pacienteId, fecha: today, accion: 'Cancela' });
+  ok(r.status === 403, 'colaborador no registra ausencias → 403');
+
 } catch (err) {
   console.error(err);
   crashed = true;

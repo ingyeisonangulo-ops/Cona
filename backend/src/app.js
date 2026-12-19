@@ -13,7 +13,7 @@ import { authRouter } from './routes/auth.js';
 import { auditRouter, rolesRouter } from './routes/admin.js';
 import { categoriasRouter, conveniosRouter, serviciosRouter } from './routes/catalog.js';
 import { usersRouter } from './routes/users.js';
-import { atencionesRouter, serviciosRealizadosRouter } from './routes/atenciones.js';
+import { atencionesRouter, ausenciasRouter, serviciosRealizadosRouter } from './routes/atenciones.js';
 import { cierresRouter, citasRouter } from './routes/citas.js';
 import { colaboradoresRouter, configuracionRouter, metasRouter, miProgresoRouter } from './routes/colaboradores.js';
 import { pacientesRouter } from './routes/pacientes.js';
@@ -72,6 +72,7 @@ export function createApp() {
   api.use('/pacientes', pacientesRouter);
   api.use('/atenciones', atencionesRouter);
   api.use('/servicios-realizados', serviciosRealizadosRouter);
+  api.use('/ausencias', ausenciasRouter);
   api.use('/citas', citasRouter);
   api.use('/cierres-ausencia', cierresRouter);
   api.use('/colaboradores', colaboradoresRouter);

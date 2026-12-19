@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { History, Pencil, Search, UserRound, Users } from 'lucide-react';
-import { EstadoBadge, GeneroField, MEDIOS_ORIGEN, formatFecha, todayBogota } from '../components/business.jsx';
+import { EstadoBadge, GeneroField, MEDIOS_ORIGEN, colaboradoresPara, formatFecha, nombreConCargo, todayBogota, useCatalogos } from '../components/business.jsx';
 import { Alert, Badge, Button, Card, ConfirmModal, EmptyState, IconButton, Input, Modal, PageHeader, Select, Spinner, TableWrap, td, th } from '../components/ui.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { post, put } from '../lib/api.js';
@@ -42,6 +42,23 @@ function HistorialModal({ paciente, onClose }) {
               </ul>
             )}
           </section>
+          {d.ausencias?.length > 0 && (
+            <section>
+              <h3 className="mb-2 font-bold">Ausencias ({d.ausencias.length})</h3>
+              <ul className="divide-y divide-line rounded-xl border border-line">
+                {d.ausencias.map((a) => (
+                  <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-sm">
+                    <div>
+                      <p className="font-semibold">{formatFecha(a.fecha)}</p>
+                      {a.observacion && <p className="text-xs text-muted">{a.observacion}</p>}
+                      <p className="text-xs text-muted">Registró {a.registradoPor}</p>
+                    </div>
+                    <Badge tone={a.accion === 'Cancela' ? 'secondary' : 'primary'}>{a.accion}</Badge>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           <section>
             <h3 className="mb-2 font-bold">Citas ({d.citas.length})</h3>
             {d.citas.length === 0 ? (
@@ -65,7 +82,79 @@ function HistorialModal({ paciente, onClose }) {
   );
 }
 
+// Servicios vigentes del paciente con su valor; se puede cambiar el servicio
+// (el valor se recalcula en el servidor). Si el colaborador no realiza el nuevo
+// servicio, hay que elegir otro.
+function ServiciosPaciente({ servicios, catalogo, cambios, setCambios }) {
+  if (servicios.length === 0) return <p className="text-sm text-muted">Sin servicios registrados.</p>;
+  const setCambio = (sr, patch) =>
+    setCambios((c) => {
+      const next = { ...c[sr.id], ...patch };
+      if (next.servicioId === (sr.servicioId ?? '') && (next.colaboradorId ?? sr.colaboradorId) === sr.colaboradorId) {
+        const { [sr.id]: _, ...rest } = c;
+        return rest;
+      }
+      return { ...c, [sr.id]: next };
+    });
+  return (
+    <ul className="divide-y divide-line rounded-xl border border-line">
+      {servicios.map((sr) => {
+        const cambio = cambios[sr.id];
+        const servicioId = cambio?.servicioId ?? sr.servicioId ?? '';
+        const aptos = colaboradoresPara(servicioId, catalogo.servicios, catalogo.colaboradores);
+        const colaboradorId = cambio?.colaboradorId ?? (aptos.some((c) => c.id === sr.colaboradorId) ? sr.colaboradorId : '');
+        // Un servicio inactivo, o "Otros" sin servicio, sigue apareciendo como opción.
+        const opciones = catalogo.servicios.some((s) => s.id === sr.servicioId) ? catalogo.servicios : [{ id: sr.servicioId ?? '', nombre: sr.servicio }, ...catalogo.servicios];
+        return (
+          <li key={sr.id} className="grid gap-3 px-3 py-3 text-sm md:grid-cols-[1fr_auto] md:items-end">
+            <div className="grid gap-3 md:grid-cols-2">
+              <Select
+                label={`${formatFecha(sr.fecha)}${sr.convenio ? ` · ${sr.convenio}` : ''}`}
+                value={servicioId}
+                onChange={(e) => {
+                  const nuevo = e.target.value;
+                  const ok = colaboradoresPara(nuevo, catalogo.servicios, catalogo.colaboradores).some((c) => c.id === sr.colaboradorId);
+                  setCambio(sr, { servicioId: nuevo, colaboradorId: ok ? sr.colaboradorId : '' });
+                }}
+              >
+                {opciones.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.nombre}
+                  </option>
+                ))}
+              </Select>
+              {cambio && colaboradorId !== sr.colaboradorId ? (
+                <Select label="Colaborador" required value={colaboradorId} onChange={(e) => setCambio(sr, { servicioId, colaboradorId: e.target.value })}>
+                  <option value="">Seleccione…</option>
+                  {aptos.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {nombreConCargo(c)}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <p className="self-end pb-2 text-muted">{sr.colaborador}</p>
+              )}
+            </div>
+            <p className="font-semibold md:pb-2 md:text-right">
+              {formatCOP(sr.valorCobrado)}
+              {sr.valorManual && <span className="block text-xs font-normal text-secondary">Valor manual</span>}
+              {cambio && <span className="block text-xs font-normal text-muted">Se recalcula al guardar</span>}
+            </p>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function EditModal({ paciente, onClose, onSaved }) {
+  const { can } = useAuth();
+  const verServicios = can('VIEW_PATIENT_HISTORY');
+  const hist = useResource(verServicios ? `/pacientes/${paciente.id}/historial` : null);
+  const catalogo = useCatalogos({ convenios: false });
+  const servicios = (hist.data?.servicios ?? []).filter((s) => s.estado === 'registrado');
+  const [cambios, setCambios] = useState({}); // { [servicioRealizadoId]: { servicioId, colaboradorId } }
   const [form, setForm] = useState({
     nombre: paciente.nombre,
     apellido: paciente.apellido,
@@ -83,7 +172,18 @@ function EditModal({ paciente, onClose, onSaved }) {
     setSaving(true);
     setError('');
     try {
+      const pendientes = servicios.filter((sr) => cambios[sr.id]);
+      if (pendientes.some((sr) => !cambios[sr.id].colaboradorId)) throw new Error('Seleccione el colaborador que realiza el nuevo servicio');
       await put(`/pacientes/${paciente.id}`, { ...form, fechaNacimiento: form.fechaNacimiento || undefined, genero: form.genero || undefined, barrio: form.barrio.trim() || undefined });
+      for (const sr of pendientes) {
+        await put(`/servicios-realizados/${sr.id}`, {
+          servicioId: cambios[sr.id].servicioId || null,
+          colaboradorId: cambios[sr.id].colaboradorId,
+          convenioId: sr.convenioId,
+          fecha: sr.fecha,
+          otros: sr.valorManual ? { valor: sr.valorCobrado, motivo: sr.motivoValorManual } : null,
+        });
+      }
       onSaved();
     } catch (err) {
       setError(err.message);
@@ -94,8 +194,9 @@ function EditModal({ paciente, onClose, onSaved }) {
   return (
     <Modal
       open
+      size={verServicios ? 'lg' : undefined}
       onClose={onClose}
-      title="Editar datos de contacto"
+      title="Editar paciente"
       description={`Cédula ${paciente.cedula} (no modificable)`}
       footer={
         <>
@@ -121,6 +222,18 @@ function EditModal({ paciente, onClose, onSaved }) {
             <option key={m}>{m}</option>
           ))}
         </Select>
+        {verServicios && (
+          <section className="md:col-span-2">
+            <h3 className="mb-2 font-bold">Servicios del paciente</h3>
+            {hist.loading || catalogo.loading ? (
+              <Spinner />
+            ) : hist.error || catalogo.error ? (
+              <Alert>{hist.error || catalogo.error}</Alert>
+            ) : (
+              <ServiciosPaciente servicios={servicios} catalogo={catalogo} cambios={cambios} setCambios={setCambios} />
+            )}
+          </section>
+        )}
       </form>
     </Modal>
   );
@@ -302,7 +415,7 @@ export default function PacientesPage() {
                   <td className={td}>
                     <div className="flex gap-1">
                       {can('VIEW_PATIENT_HISTORY') && <IconButton label="Historial" icon={History} onClick={() => setModal({ kind: 'hist', p })} />}
-                      {can('REGISTER_SERVICES') && <IconButton label="Editar contacto" icon={Pencil} onClick={() => setModal({ kind: 'edit', p })} />}
+                      {can('REGISTER_SERVICES') && <IconButton label="Editar" icon={Pencil} onClick={() => setModal({ kind: 'edit', p })} />}
                     </div>
                   </td>
                 </tr>

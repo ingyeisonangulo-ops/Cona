@@ -7,6 +7,8 @@ export const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Ju
 export const MEDIOS_ORIGEN = ['Redes Sociales', 'Televisión', 'Referido', 'Otro'];
 export const MOTIVOS_AUSENCIA = ['Imprevisto', 'Falta de dinero', 'Tiempo', 'No recordaba', 'Otros'];
 export const CANALES_CONTACTO = ['Llamada', 'WhatsApp'];
+// Ausente desde el registro de servicios: lo que decidió el paciente.
+export const ACCIONES_AUSENCIA = ['Cancela', 'Re-Agenda'];
 
 // Fechas de calendario en la zona de la clínica.
 export function todayBogota() {
@@ -189,6 +191,30 @@ export function GeneroField({ value, onChange, required }) {
             <input type="radio" name={name} value={g} required={required} checked={value === g} onChange={() => onChange(g)} className="size-5 cursor-pointer accent-primary" />
             {g}
           </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+// Botones de opción (segmentados) accesibles.
+export function OpcionesBoton({ label, options, value, onChange }) {
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-sm font-medium">{label}</legend>
+      <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
+        {options.map(({ value: v, label: l, icon: Icon }) => (
+          <button
+            key={v}
+            type="button"
+            aria-pressed={value === v}
+            onClick={() => onChange(v)}
+            className={`touch-target inline-flex items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold transition-colors ${
+              value === v ? 'border-primary bg-primary text-white' : 'border-line bg-surface text-text hover:border-primary hover:text-primary'
+            }`}
+          >
+            {Icon && <Icon className="size-4" aria-hidden />} {l}
+          </button>
         ))}
       </div>
     </fieldset>

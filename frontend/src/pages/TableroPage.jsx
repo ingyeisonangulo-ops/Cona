@@ -216,7 +216,7 @@ export default function TableroPage() {
                   </thead>
                   <tbody>
                     {t.servicios.map((s) => (
-                      <tr key={s.servicioId} className="hover:bg-subtle/60">
+                      <tr key={s.servicioId ?? 'manual'} className="hover:bg-subtle/60">
                         <td className={td}>
                           <p className="font-medium">{s.nombre}</p>
                           <p className="text-xs text-muted">{s.categoria}</p>

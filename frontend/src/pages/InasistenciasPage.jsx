@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { CalendarX2, ChartColumn, ListChecks, MessageCircle, Phone, PhoneOff, UserCheck } from 'lucide-react';
-import { CANALES_CONTACTO, MOTIVOS_AUSENCIA, MonthPicker, SlotPicker, addDays, formatFecha, todayBogota, usePeriodo } from '../components/business.jsx';
+import { CalendarX2, ChartColumn, ListChecks, MessageCircle, Phone, PhoneOff, UserCheck, UserX } from 'lucide-react';
+import { CANALES_CONTACTO, MOTIVOS_AUSENCIA, MonthPicker, OpcionesBoton, SlotPicker, addDays, formatFecha, todayBogota, usePeriodo } from '../components/business.jsx';
 import { ColumnChart, STATUS_COLORS } from '../components/charts.jsx';
 import { Alert, Badge, Button, Card, EmptyState, Modal, PageHeader, Segmented, Select, Spinner, TableWrap, Textarea, td, th } from '../components/ui.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -22,30 +22,6 @@ function EstadoSeguimiento({ estado }) {
     <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${s.badge}`}>
       <Icon className="size-3.5" aria-hidden /> {estado}
     </span>
-  );
-}
-
-// Botones de opción (segmentados) accesibles.
-function OpcionesBoton({ label, options, value, onChange }) {
-  return (
-    <fieldset>
-      <legend className="mb-1.5 text-sm font-medium">{label}</legend>
-      <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
-        {options.map(({ value: v, label: l, icon: Icon }) => (
-          <button
-            key={v}
-            type="button"
-            aria-pressed={value === v}
-            onClick={() => onChange(v)}
-            className={`touch-target inline-flex items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold transition-colors ${
-              value === v ? 'border-primary bg-primary text-white' : 'border-line bg-surface text-text hover:border-primary hover:text-primary'
-            }`}
-          >
-            {Icon && <Icon className="size-4" aria-hidden />} {l}
-          </button>
-        ))}
-      </div>
-    </fieldset>
   );
 }
 
@@ -154,6 +130,57 @@ function CierreModal({ seguimiento, onClose, onSaved }) {
 
 const FILTROS = ['all', 'Pendiente', 'Responde', 'No responde'];
 
+// Ausencias marcadas desde Registrar servicios (sin cita): Cancela o Re-Agenda.
+function AusenciasRegistro({ q }) {
+  const res = useResource(`/ausencias?${q}`);
+  const rows = res.data?.ausencias ?? [];
+  if (res.loading && !res.data) return <Spinner />;
+  if (res.error) return <Alert>{res.error}</Alert>;
+  if (rows.length === 0)
+    return (
+      <Card>
+        <EmptyState icon={UserX} title="Sin ausencias registradas este mes" />
+      </Card>
+    );
+  return (
+    <Card flush>
+      <TableWrap>
+        <thead>
+          <tr>
+            <th className={th}>Paciente</th>
+            <th className={th}>Fecha</th>
+            <th className={th}>Decisión</th>
+            <th className={th}>Observación</th>
+            <th className={th}>Registró</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((a) => (
+            <tr key={a.id} className="hover:bg-bg/60">
+              <td className={td}>
+                <p className="font-semibold">{a.paciente.nombre}</p>
+                <a href={`tel:${a.paciente.telefono.replace(/\s/g, '')}`} className="inline-flex items-center gap-1 text-xs text-primary">
+                  <Phone className="size-3" aria-hidden /> {a.paciente.telefono}
+                </a>
+              </td>
+              <td className={`${td} whitespace-nowrap`}>{formatFecha(a.fecha)}</td>
+              <td className={td}>
+                <Badge tone={a.accion === 'Cancela' ? 'secondary' : 'primary'}>{a.accion}</Badge>
+              </td>
+              <td className={`${td} max-w-[20rem] text-sm`}>{a.observacion ?? <span className="text-muted">—</span>}</td>
+              <td className={`${td} text-xs text-muted`}>
+                {a.registradoPor}
+                <br />
+                {formatDateTime(a.registradoEn)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </TableWrap>
+    </Card>
+  );
+}
+
 export default function InasistenciasPage() {
   const [periodo, move] = usePeriodo();
   const [tab, setTab] = useState('estados');
@@ -195,6 +222,7 @@ export default function InasistenciasPage() {
         options={[
           { value: 'estados', label: 'Estados', icon: ChartColumn },
           { value: 'seguimientos', label: 'Seguimientos del mes', icon: ListChecks },
+          { value: 'ausencias', label: 'Ausentes en registro', icon: UserX },
         ]}
       />
 
@@ -306,6 +334,8 @@ export default function InasistenciasPage() {
         )}
       </section>
       )}
+
+      {tab === 'ausencias' && <AusenciasRegistro q={q} />}
 
       {seleccion && (
         <CierreModal

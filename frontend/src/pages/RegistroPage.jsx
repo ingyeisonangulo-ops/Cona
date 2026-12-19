@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
-import { Ban, Check, CheckCircle2, History, Pencil, Plus, Search, Trash2, UserCheck } from 'lucide-react';
+import { Ban, CalendarClock, CalendarX2, Check, CheckCircle2, History, Pencil, Plus, Search, Trash2, UserCheck, UserX } from 'lucide-react';
 import { CheckboxNote, RegistrosRecientes } from './registro/Recientes.jsx';
-import { GeneroField, MEDIOS_ORIGEN, colaboradoresPara, formatFecha, nombreConCargo, porcentajeUnico, todayBogota, useCatalogos } from '../components/business.jsx';
-import { Alert, Button, Card, IconButton, Input, PageHeader, Select } from '../components/ui.jsx';
+import { ACCIONES_AUSENCIA, GeneroField, MEDIOS_ORIGEN, OpcionesBoton, colaboradoresPara, formatFecha, nombreConCargo, porcentajeUnico, todayBogota, useCatalogos } from '../components/business.jsx';
+import { Alert, Button, Card, IconButton, Input, Modal, PageHeader, Select, Textarea } from '../components/ui.jsx';
 import { get, post } from '../lib/api.js';
 import { formatCOP } from '../lib/format.js';
 import { useResource } from '../lib/useResource.js';
@@ -18,6 +18,56 @@ function previewValor(item, servicios, convenios) {
   const c = convenios.find((x) => x.id === item.convenioId);
   const pct = c?.tipo === 'cumpleanos' ? (porcentajeUnico(c.porcentajeDescuentoCategoria) ?? 0) : Number(c?.porcentajeDescuentoCategoria?.[s.categoriaId] ?? 0);
   return Math.round(s.valorPublico * (100 - pct)) / 100;
+}
+
+// Ausente: el paciente no asistió en la fecha de atención. Se registra si
+// cancela o re-agenda, con una observación (queda en Inasistencias).
+function AusenteModal({ paciente, fecha, onClose, onSaved }) {
+  const [accion, setAccion] = useState('');
+  const [observacion, setObservacion] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  async function save() {
+    setSaving(true);
+    setError('');
+    try {
+      await post('/ausencias', { pacienteId: paciente.id, fecha, accion, observacion: observacion.trim() || undefined });
+      onSaved(accion);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Paciente ausente"
+      description={`${paciente.nombre} ${paciente.apellido} · ${formatFecha(fecha)}`}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>
+            Cancelar
+          </Button>
+          <Button loading={saving} disabled={!accion} onClick={save}>
+            Guardar
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        {error && <Alert>{error}</Alert>}
+        <OpcionesBoton
+          label="¿Qué decidió el paciente?"
+          value={accion}
+          onChange={setAccion}
+          options={ACCIONES_AUSENCIA.map((a) => ({ value: a, label: a, icon: a === 'Cancela' ? CalendarX2 : CalendarClock }))}
+        />
+        <Textarea label="Observación" maxLength={1000} value={observacion} onChange={(e) => setObservacion(e.target.value)} placeholder="Escriba la observación…" />
+      </div>
+    </Modal>
+  );
 }
 
 const PASOS = ['Paciente', 'Servicios', 'Confirmar'];
@@ -61,6 +111,8 @@ export default function RegistroPage() {
   const [ok, setOk] = useState(null);
   const [saving, setSaving] = useState(false);
   const [reload, setReload] = useState(0);
+  const [ausente, setAusente] = useState(false);
+  const [okAusencia, setOkAusencia] = useState('');
   const cedulaRef = useRef(null);
 
   const existe = lookup?.existe === true;
@@ -72,6 +124,7 @@ export default function RegistroPage() {
     setBuscando(true);
     setError('');
     setOk(null);
+    setOkAusencia('');
     try {
       const d = await get(`/pacientes/cedula/${encodeURIComponent(value)}`);
       setLookup(d);
@@ -120,7 +173,8 @@ export default function RegistroPage() {
   }
 
   const total = itemsVigentes.reduce((a, i) => a + (previewValor(i, cat.servicios, cat.convenios) ?? 0), 0);
-  const listo = Boolean(lookup) && items.every((i) => i.servicioId && i.colaboradorId);
+  // Con "Otros" (valor manual) el servicio es opcional.
+  const listo = Boolean(lookup) && items.every((i) => (i.servicioId || i.otros) && i.colaboradorId);
 
   async function onSubmit(e) {
     e.preventDefault();
@@ -133,7 +187,7 @@ export default function RegistroPage() {
         fecha,
         paciente: existe ? undefined : paciente,
         items: itemsVigentes.map((i) => ({
-          servicioId: i.servicioId,
+          servicioId: i.servicioId || null,
           colaboradorId: i.colaboradorId,
           convenioId: i.convenioId || null,
           otros: i.otros ? { valor: Number(i.otros.valor), motivo: i.otros.motivo } : null,
@@ -218,8 +272,26 @@ export default function RegistroPage() {
         <Card className="lg:col-span-3" bodyClassName="flex flex-col gap-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <h2 className="text-base font-bold">Servicios realizados</h2>
-            <Input label="Fecha de atención" type="date" max={todayBogota()} value={fecha} onChange={(e) => setFecha(e.target.value)} className="w-44" />
+            <div className="flex items-end gap-2">
+              <Input label="Fecha de atención" type="date" max={todayBogota()} value={fecha} onChange={(e) => setFecha(e.target.value)} className="w-44" />
+              <Button
+                variant="outline"
+                icon={UserX}
+                disabled={!existe}
+                title={existe ? 'Registrar que el paciente no asistió' : 'Busque un paciente registrado'}
+                onClick={() => setAusente(true)}
+              >
+                Ausente
+              </Button>
+            </div>
           </div>
+          {okAusencia && (
+            <Alert tone="success">
+              <span className="flex items-center gap-1.5">
+                <CheckCircle2 className="size-4" aria-hidden /> {okAusencia}
+              </span>
+            </Alert>
+          )}
           {cat.error && <Alert>{cat.error}</Alert>}
           <fieldset disabled={!lookup} className="flex flex-col gap-3 disabled:opacity-60">
             <legend className="sr-only">Servicios</legend>
@@ -234,7 +306,7 @@ export default function RegistroPage() {
                   <div className="grid gap-3 md:grid-cols-3">
                     <Select
                       label="Servicio"
-                      required
+                      required={!item.otros}
                       value={item.servicioId}
                       onChange={(e) => {
                         const servicioId = e.target.value;
@@ -242,7 +314,7 @@ export default function RegistroPage() {
                         setItem(item.key, { servicioId, ...(!validos.some((c) => c.id === item.colaboradorId) && { colaboradorId: '' }) });
                       }}
                     >
-                      <option value="">Seleccione…</option>
+                      <option value="">{item.otros ? 'Sin servicio (opcional)' : 'Seleccione…'}</option>
                       {cat.servicios.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.nombre}
@@ -315,6 +387,18 @@ export default function RegistroPage() {
           </div>
         </Card>
       </form>
+
+      {ausente && lookup?.paciente && (
+        <AusenteModal
+          paciente={lookup.paciente}
+          fecha={fecha}
+          onClose={() => setAusente(false)}
+          onSaved={(accion) => {
+            setAusente(false);
+            setOkAusencia(`Ausencia registrada (${accion}) para ${lookup.paciente.nombre} ${lookup.paciente.apellido}. Puede verla en Inasistencias.`);
+          }}
+        />
+      )}
 
       <RegistrosRecientes reloadKey={reload} icons={{ Pencil, History, Ban }} />
     </>
